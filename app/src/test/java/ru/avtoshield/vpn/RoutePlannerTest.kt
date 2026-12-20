@@ -112,4 +112,29 @@ class RoutePlannerTest {
         scores.penalize(pkg, ScoreMatrix.ROUTE_DPI, "rst", nowMs = now)
         assertEquals(RouteKind.VPN, planner.decide(pkg, "news.example", "8.8.8.8", 443, "tcp", NetworkMode.NORMAL, "wifi", null, allServers, now).kind)
     }
+
+    @Test
+    fun `routes AI, blocked sites, Telegram, NotebookLM to VPN while keeping Yandex RU direct`() {
+        val planner = RoutePlanner(ScoreMatrix(), DpiStrategyManager())
+        val now = 1_000_000L
+
+        // AI & blocked domains inside Chrome/Firefox go straight to VPN
+        assertEquals(RouteKind.VPN, planner.decide("com.android.chrome", "chatgpt.com", "172.64.1.1", 443, "tcp", NetworkMode.NORMAL, "wifi", null, allServers, now).kind)
+        assertEquals(RouteKind.VPN, planner.decide("org.mozilla.firefox", "rutracker.org", "172.67.1.1", 443, "tcp", NetworkMode.NORMAL, "wifi", null, allServers, now).kind)
+        assertEquals(RouteKind.VPN, planner.decide("org.mozilla.firefox", "www.instagram.com", "157.240.1.1", 443, "tcp", NetworkMode.NORMAL, "wifi", null, allServers, now).kind)
+        // RU sites inside the same browser stay DIRECT
+        assertEquals(RouteKind.DIRECT, planner.decide("com.android.chrome", "ya.ru", "77.88.55.242", 443, "tcp", NetworkMode.NORMAL, "wifi", null, allServers, now).kind)
+        // Learned unknown blocked domain in browser switches only that domain to VPN
+        planner.markAutoVpnDomain("sub.hiden.live", nowMs = now)
+        assertEquals(RouteKind.VPN, planner.decide("org.mozilla.firefox", "api.hiden.live", "1.2.3.4", 443, "tcp", NetworkMode.NORMAL, "wifi", null, allServers, now).kind)
+        assertEquals(RouteKind.DIRECT, planner.decide("org.mozilla.firefox", "ok.example.org", "1.2.3.5", 443, "tcp", NetworkMode.NORMAL, "wifi", null, allServers, now).kind)
+        // WebRTC STUN / shared apex domains like google.com must NOT be promoted to VPN globally
+        planner.markAutoVpnDomain("stun.l.google.com", nowMs = now)
+        assertEquals(RouteKind.DIRECT, planner.decide("org.mozilla.firefox", "www.google.com", "142.250.1.2", 443, "tcp", NetworkMode.NORMAL, "wifi", null, allServers, now).kind)
+        assertEquals(RouteKind.DIRECT, planner.decide("org.mozilla.firefox", "stun.l.google.com", "142.250.1.3", 19302, "udp", NetworkMode.NORMAL, "wifi", null, allServers, now).kind)
+        // Telegram & NotebookLM go straight to VPN; com.yandex.searchapp stays DIRECT
+        assertEquals(RouteKind.VPN, planner.decide("org.telegram.messenger", "", "149.154.167.51", 443, "tcp", NetworkMode.NORMAL, "wifi", null, allServers, now).kind)
+        assertEquals(RouteKind.VPN, planner.decide("com.google.android.apps.labs.language.tailwind", "", "142.250.1.1", 443, "tcp", NetworkMode.NORMAL, "wifi", null, allServers, now).kind)
+        assertEquals(RouteKind.DIRECT, planner.decide("com.yandex.searchapp", "", "77.88.55.80", 443, "tcp", NetworkMode.NORMAL, "wifi", null, allServers, now).kind)
+    }
 }

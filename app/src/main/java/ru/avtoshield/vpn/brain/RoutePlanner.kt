@@ -6,6 +6,7 @@ import ru.avtoshield.vpn.model.NetworkMode
 import ru.avtoshield.vpn.model.RouteDecision
 import ru.avtoshield.vpn.model.RouteKind
 import ru.avtoshield.vpn.model.ServerEntry
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Pure decision engine determining the exact route for every (package, domain, dstIp) flow.
@@ -17,13 +18,45 @@ import ru.avtoshield.vpn.model.ServerEntry
  * 4. NORMAL mode:
  *    - RU_DIRECT profile / Russian domain (when not blocked) -> DIRECT (falls back to VPN if benched)
  *    - DPI_PREFERRED profile / DPI domain -> DPI_BYPASS (falls back to VPN if benched)
- *    - GEO_SENSITIVE profile / Gemini domain -> best VPN server for this app
+ *    - GEO_SENSITIVE profile / Gemini / AI / blocked / learned auto-VPN domain -> best VPN server
  *    - GENERAL -> DIRECT (if healthy) -> DPI_BYPASS (if tried & ok) -> best VPN server for this app
  */
 class RoutePlanner(
     private val scoreMatrix: ScoreMatrix,
     private val dpiStrategies: DpiStrategyManager
 ) {
+    private val autoVpnDomains = ConcurrentHashMap<String, Long>()
+    private val sharedApexDomains = setOf(
+        "google.com", "googleapis.com", "gstatic.com", "googleusercontent.com",
+        "cloudflare.com", "amazonaws.com", "akamai.net", "azure.com", "apple.com"
+    )
+
+    fun markAutoVpnDomain(domain: String, ttlMs: Long = 6 * 3600_000L, nowMs: Long = System.currentTimeMillis()) {
+        val raw = domain.lowercase().trimEnd('.').removePrefix("www.")
+        if (raw.isBlank() || raw.startsWith("stun.") || raw.startsWith("turn.")) return
+        val base = SeedRules.extractBaseDomain(raw)
+        if (base.isBlank() || SeedRules.isRussianDomain(base)) return
+        // Never promote shared multi-tenant apex domains (e.g. google.com from stun.l.google.com).
+        val key = if (base in sharedApexDomains) raw else base
+        if (key in sharedApexDomains) return
+        autoVpnDomains[key] = nowMs + ttlMs
+    }
+
+    fun isAutoVpnDomain(domain: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val raw = domain.lowercase().trimEnd('.').removePrefix("www.")
+        if (raw.isBlank()) return false
+        val base = SeedRules.extractBaseDomain(raw)
+        val candidates = if (base.isNotBlank() && base != raw) listOf(raw, base) else listOf(raw)
+        for (key in candidates) {
+            val exp = autoVpnDomains[key] ?: continue
+            if (exp <= nowMs) {
+                autoVpnDomains.remove(key)
+                continue
+            }
+            return true
+        }
+        return false
+    }
 
     fun decide(
         pkg: String,
@@ -80,12 +113,14 @@ class RoutePlanner(
         val profile = SeedRules.classifyPackage(pkg)
         val isRuDomain = SeedRules.isRussianDomain(domain)
         val isGeminiDomain = SeedRules.isGeminiDomain(domain)
+        val isGeoSensitiveDomain = SeedRules.isGeoSensitiveDomain(domain)
+        val isBlockedDomain = SeedRules.isBlockedDomain(domain) || isAutoVpnDomain(domain, nowMs)
         val isDpiDomain = SeedRules.isDpiDomain(domain)
         val isVideoOrDpi = profile == SeedRules.AppProfile.DPI_PREFERRED || isDpiDomain
 
         // 3. WHITELIST mode: DPI-bypass is OFF; RU stays DIRECT; everything else -> WL VPN server.
         if (whitelist) {
-            if ((profile == SeedRules.AppProfile.RU_DIRECT || isRuDomain) && !isGeminiDomain &&
+            if ((profile == SeedRules.AppProfile.RU_DIRECT || isRuDomain) && !isGeminiDomain && !isGeoSensitiveDomain &&
                 !scoreMatrix.isBenched(pkg, ScoreMatrix.ROUTE_DIRECT, nowMs)
             ) {
                 return RouteDecision(RouteKind.DIRECT)
@@ -99,7 +134,7 @@ class RoutePlanner(
         }
 
         // 4. NORMAL mode autonomous ladder.
-        if (isGeminiDomain || profile == SeedRules.AppProfile.GEO_SENSITIVE) {
+        if (isGeminiDomain || isGeoSensitiveDomain || isBlockedDomain || profile == SeedRules.AppProfile.GEO_SENSITIVE) {
             return pickVpnOrDirect(
                 pkg, servers, whitelist = false,
                 preferGeminiTag = isGeminiDomain || pkg.lowercase().contains("bard") || pkg.lowercase().contains("gemini"),

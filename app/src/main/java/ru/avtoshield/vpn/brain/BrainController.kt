@@ -110,6 +110,8 @@ class BrainController(
     private val loadedServerCache = ConcurrentHashMap.newKeySet<String>()
     private val autoTuningInFlight = ConcurrentHashMap.newKeySet<String>()
     private val lastActiveProbeMs = ConcurrentHashMap<String, Long>()
+    private val failedProbeBackoffUntilMs = ConcurrentHashMap<String, Long>()
+    private val lastRoutineWlLogMs = java.util.concurrent.atomic.AtomicLong(0L)
 
     @Volatile
     private var defaultVpnKey: String = ""
@@ -231,6 +233,7 @@ class BrainController(
                 prev?.recentDomains ?: emptyList()
             }
             if (prev == null || prev.currentRoute != dec.kind || prev.currentServerKey != dec.serverKey.ifBlank { null } || prev.recentDomains != domains) {
+                val routeChanged = prev != null && (prev.currentRoute != dec.kind || prev.currentServerKey != dec.serverKey.ifBlank { null })
                 val updated = (prev ?: AppRuntimeState(
                     packageName = cleanPkg,
                     appLabel = appLabels[cleanPkg] ?: cleanPkg,
@@ -241,6 +244,7 @@ class BrainController(
                     currentDpiStrategy = dec.dpiStrategy.ifBlank { null },
                     score = rec.score,
                     recentDomains = domains,
+                    lastReason = if (routeChanged) "" else prev?.lastReason.orEmpty(),
                     lastActiveMs = System.currentTimeMillis()
                 )
                 _appStates.value = _appStates.value + (cleanPkg to updated)
@@ -283,7 +287,33 @@ class BrainController(
             if (staleDpi) continue
             val action = telemetryEvaluator.onEvent(ev, now)
             if (action.shouldFailover) {
+                val ruleMode = _rules.value[pkg]?.mode
+                // Never override an explicit user PIN_SERVER or react to idle push-notification blackholes.
+                if (ruleMode == AppRuleMode.PIN_SERVER || ev.domain == "notifications-pa.googleapis.com") {
+                    continue
+                }
                 log("SWITCH", "Автопереключение для ${appLabels[pkg] ?: pkg} [${ev.route}]: ${action.reason}", pkg)
+                // Browsers visit both RU (DIRECT) and blocked foreign sites in the same package:
+                // learn the failing non-RU TCP domain as VPN instead of breaking the whole browser or falsely
+                // probing connectivitycheck.gstatic.com over DPI. Ignore WebRTC STUN/TURN UDP probes.
+                if (SeedRules.isBrowserPackage(pkg) && ev.domain.isNotBlank() &&
+                    ev.proto != "udp" &&
+                    !ev.domain.lowercase().startsWith("stun.") &&
+                    !ev.domain.lowercase().startsWith("turn.") &&
+                    !SeedRules.isRussianDomain(ev.domain) &&
+                    (ev.route == ScoreMatrix.ROUTE_DIRECT || ev.route == ScoreMatrix.ROUTE_DPI)
+                ) {
+                    val before = routePlanner.isAutoVpnDomain(ev.domain, now)
+                    routePlanner.markAutoVpnDomain(ev.domain, nowMs = now)
+                    if (!before && routePlanner.isAutoVpnDomain(ev.domain, now)) {
+                        if (defaultVpnKey.isNotBlank()) ensureServerLoaded(defaultVpnKey)
+                        log("SWITCH", "Браузер: домен ${ev.domain} переведён на VPN (остальные сайты не затронуты)", pkg)
+                    }
+                    continue
+                }
+                if (SeedRules.isVendorBackgroundPackage(pkg)) {
+                    continue
+                }
                 if (action.shouldAutoTuneDpi && _networkMode.value == NetworkMode.NORMAL) {
                     // TelemetryEvaluator already benched ROUTE_DPI right before returning shouldAutoTuneDpi=true,
                     // so pass fromTelemetry=true to run autoTuneDpi and escalate to VPN if needed.
@@ -350,6 +380,8 @@ class BrainController(
 
     private fun triggerAppProbe(pkg: String, skipDirectAndDpi: Boolean = false) {
         val now = System.currentTimeMillis()
+        val backoffUntil = failedProbeBackoffUntilMs[pkg] ?: 0L
+        if (now < backoffUntil) return
         val last = lastActiveProbeMs[pkg] ?: 0L
         val cooldown = _settings.value.activeScanCooldownSec * 1000L
         if (now - last < cooldown / 4) return
@@ -415,8 +447,14 @@ class BrainController(
         // Always compare against _networkMode.value so detector and UI state can never drift apart.
         if (res.changed || _networkMode.value != res.mode) {
             applyNetworkMode(res.mode, res.reason)
+            lastRoutineWlLogMs.set(System.currentTimeMillis())
         } else {
-            log("WL", "Проверка БС: ${res.reason}")
+            val now = System.currentTimeMillis()
+            val last = lastRoutineWlLogMs.get()
+            if (immediate || now - last >= 30 * 60_000L) {
+                lastRoutineWlLogMs.set(now)
+                log("WL", "Проверка БС: ${res.reason}")
+            }
         }
         val prefix = if (res.mode == NetworkMode.WHITELIST) "⚠ " else "✓ "
         _wlCheckStatus.value = prefix + res.reason
@@ -469,7 +507,10 @@ class BrainController(
 
         val directBenched = scoreMatrix.isBenched(pkg, ScoreMatrix.ROUTE_DIRECT) && rule?.mode != AppRuleMode.FORCE_DIRECT
         val dpiBenched = scoreMatrix.isBenched(pkg, ScoreMatrix.ROUTE_DPI) && rule?.mode != AppRuleMode.FORCE_DPI
-        val isGeoSensitive = SeedRules.classifyPackage(pkg) == SeedRules.AppProfile.GEO_SENSITIVE
+        val profile = SeedRules.classifyPackage(pkg)
+        val isGeoSensitive = profile == SeedRules.AppProfile.GEO_SENSITIVE
+        val isDynamicProbe = probe.url != "https://connectivitycheck.gstatic.com/generate_204" &&
+            profile == SeedRules.AppProfile.GENERAL
         val preferGeminiTag = pkg.lowercase().contains("bard") || pkg.lowercase().contains("gemini")
 
         // Step 1: Test DIRECT (skip when escalating straight to VPN, benched, or for geo-sensitive apps)
@@ -522,8 +563,9 @@ class BrainController(
         }
 
         // Step 3: Probe top VPN candidates tailored to this app and network mode.
+        val maxAttempts = if (isGeoSensitive || profile == SeedRules.AppProfile.DPI_PREFERRED) 6 else 4
         val tried = mutableSetOf<String>()
-        for (attempt in 0 until minOf(6, srvs.size)) {
+        for (attempt in 0 until minOf(maxAttempts, srvs.size)) {
             val candidate = scoreMatrix.bestServer(
                 pkg = pkg,
                 candidates = srvs,
@@ -540,7 +582,7 @@ class BrainController(
             // For geo-sensitive apps (Gemini/ChatGPT/Claude/etc.), verify exit country isn't blocked (RU/BY/etc.),
             // because gemini.google.com/app returns HTTP 200 HTML even from RU IPs before failing chat with 1060.
             var exitLoc = ""
-            if (isGeoSensitive) {
+            if (isGeoSensitive && (preferGeminiTag || probe.checkGeoBlock)) {
                 val traceRes = backend.probeUrl(
                     ProbeRequest(
                         mode = RouteKind.VPN,
@@ -571,6 +613,7 @@ class BrainController(
                 )
             )
             if (vpnRes.ok) {
+                failedProbeBackoffUntilMs.remove(pkg)
                 scoreMatrix.reward(
                     pkg, candidate.key,
                     amount = 0.22,
@@ -584,6 +627,23 @@ class BrainController(
                 syncTunConfig()
                 return
             } else {
+                // Prevent burning all 159 VPN servers when a GENERAL app's custom recentDomain
+                // doesn't respond to HTTP GET / (e.g. IoT/push socket).
+                if (isDynamicProbe) {
+                    val refRes = backend.probeUrl(
+                        ProbeRequest(
+                            mode = RouteKind.VPN,
+                            serverKey = candidate.key,
+                            url = "https://connectivitycheck.gstatic.com/generate_204",
+                            timeoutMs = 4000
+                        )
+                    )
+                    if (refRes.ok) {
+                        failedProbeBackoffUntilMs[pkg] = System.currentTimeMillis() + 15 * 60_000L
+                        log("INFO", "$label: сервер ${candidate.label} исправен, но домен пробы не отвечает — пауза 15 мин", pkg)
+                        return
+                    }
+                }
                 val errReason = when {
                     vpnRes.regionBlocked -> "region-block"
                     mode == NetworkMode.WHITELIST -> "wl-fail"
@@ -592,8 +652,9 @@ class BrainController(
                 scoreMatrix.penalize(pkg, candidate.key, errReason, amount = if (vpnRes.regionBlocked) 0.40 else 0.22)
             }
         }
+        failedProbeBackoffUntilMs[pkg] = System.currentTimeMillis() + 15 * 60_000L
         updateAppRuntime(pkg, RouteKind.VPN, null, null, false, "Рабочий маршрут не найден")
-        log("WARN", "$label: ни один маршрут не прошёл проверку", pkg)
+        log("WARN", "$label: ни один маршрут не прошёл проверку (пауза 15 мин)", pkg)
     }
 
     /** Manual "Проверить все приложения" action requested by the user. */

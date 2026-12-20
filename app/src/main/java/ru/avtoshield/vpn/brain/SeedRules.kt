@@ -27,8 +27,11 @@ object SeedRules {
         "com.vk.vkvideo",
         "ru.oneme.app",            // MAX
         "ru.vk.max",               // MAX alt package
+        "ru.rostel",               // Gosuslugi
         "ru.rostel.gosuslugi",
         "ru.gosuslugi.pos",
+        "ru.gosuslugi.auto",
+        "ru.gosuslugi.culture",
         "ru.sberbankmobile",
         "com.idamob.tinkoff.android",
         "ru.vtb24.mobilebanking.android",
@@ -38,6 +41,11 @@ object SeedRules {
         "ru.yandex.taxi",
         "ru.yandex.music",
         "ru.yandex.mail",
+        "ru.yandex.disk",
+        "ru.yandex.metro",
+        "ru.yandex.telemost",
+        "ru.yandex.translate",
+        "ru.yandex.weatherplugin",
         "ru.ozon.app.android",
         "com.wildberries.ru",
         "ru.mail.mailapp",
@@ -45,7 +53,17 @@ object SeedRules {
         "ru.beeline.services",
         "ru.megafon.mlk",
         "ru.tele2.mytele2",
-        "ru.avito"
+        "ru.avito",
+        "ru.kinopoisk",
+        "ru.dublgis.dgismobile"
+    )
+
+    private val vendorBackgroundPackages = setOf(
+        "com.vivo.pushservice",
+        "com.baidu.map.location",
+        "com.amap.android.location",
+        "com.bbk.iqoo.logsystem",
+        "com.mobiletools.systemhelper"
     )
 
     private val dpiPackages = setOf(
@@ -67,17 +85,27 @@ object SeedRules {
         "com.microsoft.emmx",
         "com.sec.android.app.sbrowser",
         "com.vivaldi.browser",
-        "org.cromite.cromite"
+        "org.cromite.cromite",
+        "com.yandex.browser"
     )
 
     private val geoSensitivePackages = setOf(
         "com.google.android.apps.bard",     // Gemini
+        "com.google.android.apps.labs.language.tailwind", // NotebookLM
         "com.openai.chatgpt",
         "com.openai.sora",
         "com.anthropic.claude",
         "ai.perplexity.app.android",
         "com.google.android.apps.ai.wallpapers",
-        "com.spotify.music"
+        "com.spotify.music",
+        "org.telegram.messenger",
+        "org.telegram.messenger.web",
+        "com.whatsapp",
+        "com.whatsapp.w4b",
+        "com.instagram.android",
+        "com.facebook.katana",
+        "com.twitter.android",
+        "xyz.blueskyweb.app"
     )
 
     private val ruDomainSuffixes = listOf(
@@ -104,16 +132,40 @@ object SeedRules {
         "notebooklm.google.com", "geller-pa.googleapis.com"
     )
 
+    private val geoSensitiveDomains = listOf(
+        "chatgpt.com", "openai.com", "oaistatic.com", "oaiusercontent.com",
+        "sora.com", "claude.ai", "anthropic.com", "perplexity.ai",
+        "spotify.com", "scdn.co", "grok.com", "x.ai", "copilot.microsoft.com",
+        "character.ai", "poe.com", "midjourney.com", "cursor.com", "cursor.sh"
+    )
+
+    private val blockedDomains = listOf(
+        "instagram.com", "cdninstagram.com",
+        "facebook.com", "fbcdn.net", "facebook.net", "c10r.facebook.com",
+        "twitter.com", "x.com", "twimg.com", "t.co",
+        "rutracker.org", "rutracker.cc", "ntc.party",
+        "apkmirror.com", "telegram.org", "t.me", "telegram.me",
+        "whatsapp.com", "whatsapp.net", "proton.me", "protonmail.com",
+        "patreon.com", "medium.com", "linkedin.com", "bbc.com", "dw.com",
+        "meduza.io", "notion.so", "figma.com"
+    )
+
     fun classifyPackage(pkg: String): AppProfile {
         val p = pkg.lowercase()
         return when {
             p in ruPackages || p.startsWith("ru.gosuslugi") || p.startsWith("ru.sberbank") ||
-                p.startsWith("ru.yandex.") || p.startsWith("com.vk.") || p == "ru.oneme.app" -> AppProfile.RU_DIRECT
+                p.startsWith("ru.gazprombank") || p.startsWith("ru.dublgis") ||
+                p.startsWith("ru.yandex.") || (p.startsWith("com.yandex.") && p != "com.yandex.browser") ||
+                p.startsWith("com.vk.") || p == "ru.oneme.app" -> AppProfile.RU_DIRECT
             p in dpiPackages -> AppProfile.DPI_PREFERRED
             p in geoSensitivePackages || p.contains("gemini") || p.contains("bard") -> AppProfile.GEO_SENSITIVE
             else -> AppProfile.GENERAL
         }
     }
+
+    fun isBrowserPackage(pkg: String): Boolean = pkg.lowercase() in browserPackages
+
+    fun isVendorBackgroundPackage(pkg: String): Boolean = pkg.lowercase() in vendorBackgroundPackages
 
     fun isRussianDomain(domain: String): Boolean {
         val d = domain.lowercase().trimEnd('.')
@@ -132,6 +184,24 @@ object SeedRules {
     fun isGeminiDomain(domain: String): Boolean {
         val d = domain.lowercase().trimEnd('.')
         return geminiDomains.any { d == it || d.endsWith(".$it") }
+    }
+
+    fun isGeoSensitiveDomain(domain: String): Boolean {
+        val d = domain.lowercase().trimEnd('.')
+        return geoSensitiveDomains.any { d == it || d.endsWith(".$it") }
+    }
+
+    fun isBlockedDomain(domain: String): Boolean {
+        val d = domain.lowercase().trimEnd('.')
+        return blockedDomains.any { d == it || d.endsWith(".$it") }
+    }
+
+    fun extractBaseDomain(domain: String): String {
+        val d = domain.lowercase().trimEnd('.')
+        if (d.isBlank() || !d.contains('.') || isIpv4Address(d)) return ""
+        val parts = d.split('.').filter { it.isNotBlank() }
+        if (parts.size < 2) return d
+        return parts.takeLast(2).joinToString(".")
     }
 
     fun isVideoCdnDomain(domain: String): Boolean {
