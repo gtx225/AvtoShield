@@ -1,0 +1,31 @@
+# Android / Gradle
+.gradle/
+.kotlin/
+build/
+app/build/
+captures/
+.externalNativeBuild/
+.cxx/
+local.properties
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# Built native Go/JNI libraries (rebuild with core-go/build_android.sh)
+app/src/main/jniLibs/**/*.so
+core-go/*.so
+core-go/*.h
+
+# Secrets & signing
+*.jks
+*.keystore
+.env
+.env.*
+*avtoshield_state*.json
+
+# IDE / OS
+.idea/
+*.iml
+.DS_Store
+*~

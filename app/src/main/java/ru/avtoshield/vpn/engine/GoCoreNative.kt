@@ -1,0 +1,233 @@
+package ru.avtoshield.vpn.engine
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import ru.avtoshield.vpn.model.AutoTuneResult
+import ru.avtoshield.vpn.model.EngineBackendKind
+import ru.avtoshield.vpn.model.NetworkMode
+import ru.avtoshield.vpn.model.ProbeRequest
+import ru.avtoshield.vpn.model.ProbeResult
+import ru.avtoshield.vpn.model.RouteDecision
+import ru.avtoshield.vpn.model.RouteKind
+import ru.avtoshield.vpn.model.TelemetryEvent
+
+/**
+ * JNI bridge to the in-process Go c-shared engine (libavtoshield.so + libavtoshield_jni.so).
+ */
+class GoCoreNative : ProxyEngineBackend {
+
+    interface HostCallbacks {
+        fun protectFd(fd: Int): Boolean
+        fun resolveApp(proto: Int, srcIp: String, srcPort: Int, dstIp: String, dstPort: Int): String
+        fun selectRoute(pkg: String, domain: String, dstIp: String, dstPort: Int, proto: String): RouteDecision
+        fun onTelemetry(events: List<TelemetryEvent>)
+    }
+
+    companion object {
+        private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        private val loaded: Boolean = try {
+            System.loadLibrary("avtoshield")
+            System.loadLibrary("avtoshield_jni")
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    override val kind: EngineBackendKind = EngineBackendKind.XRAY
+    override val isAvailable: Boolean = loaded
+
+    @Volatile
+    private var callbacks: HostCallbacks? = null
+
+    private external fun nativeRegister()
+    private external fun nativeCommand(cmdJson: String): String
+
+    fun registerCallbacks(host: HostCallbacks) {
+        callbacks = host
+        if (loaded) {
+            nativeRegister()
+        }
+    }
+
+    // Invoked by jni_bridge.c
+    @Suppress("unused")
+    fun onProtectFd(fd: Int): Boolean {
+        return callbacks?.protectFd(fd) ?: true
+    }
+
+    // Invoked by jni_bridge.c
+    @Suppress("unused")
+    fun onResolveApp(proto: Int, srcIp: String, srcPort: Int, dstIp: String, dstPort: Int): String {
+        return callbacks?.resolveApp(proto, srcIp, srcPort, dstIp, dstPort).orEmpty()
+    }
+
+    // Invoked by jni_bridge.c
+    @Suppress("unused")
+    fun onSelectRoute(pkg: String, domain: String, dstIp: String, dstPort: Int, proto: String): String {
+        val decision = callbacks?.selectRoute(pkg, domain, dstIp, dstPort, proto)
+            ?: RouteDecision(RouteKind.DIRECT)
+        return json.encodeToString(RouteDecision.serializer(), decision)
+    }
+
+    // Invoked by jni_bridge.c
+    @Suppress("unused")
+    fun onTelemetryBatch(jsonBatch: String) {
+        try {
+            val events = json.decodeFromString<List<TelemetryEvent>>(jsonBatch)
+            callbacks?.onTelemetry(events)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun exec(cmd: String, payload: JsonElement? = null): Result<JsonElement?> {
+        if (!loaded) return Result.failure(IllegalStateException("Нативное ядро libavtoshield.so не загружено"))
+        val envelope = buildJsonObject {
+            put("cmd", cmd)
+            if (payload != null) put("payload", payload)
+        }
+        return try {
+            val rawResp = nativeCommand(envelope.toString())
+            val obj = json.parseToJsonElement(rawResp).jsonObject
+            val ok = obj["ok"]?.jsonPrimitive?.booleanOrNull == true
+            if (ok) {
+                Result.success(obj["data"])
+            } else {
+                Result.failure(RuntimeException(obj["error"]?.jsonPrimitive?.contentOrNull ?: "Go core error"))
+            }
+        } catch (e: Throwable) {
+            Result.failure(e)
+        }
+    }
+
+    override fun startEngine(): Result<Unit> {
+        return exec("start_engine", buildJsonObject { put("engine", "xray") }).map { }
+    }
+
+    override fun stopEngine() {
+        exec("stop_engine")
+    }
+
+    override fun upsertServer(key: String, outboundJson: String): Result<Unit> {
+        val obElem = try {
+            json.parseToJsonElement(outboundJson)
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        return exec("upsert_server", buildJsonObject {
+            put("key", key)
+            put("outbound", obElem)
+        }).map { }
+    }
+
+    override fun removeServer(key: String) {
+        exec("remove_server", buildJsonObject { put("key", key) })
+    }
+
+    override fun loadedServers(): List<String> {
+        val data = exec("loaded_servers").getOrNull() ?: return emptyList()
+        return try {
+            data.jsonArray.mapNotNull { it.jsonPrimitive.contentOrNull }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    override fun startTun(
+        tunFd: Int,
+        mtu: Int,
+        localDns: String,
+        remoteDns: String,
+        networkId: String,
+        mode: NetworkMode,
+        defaultVpnKey: String,
+        hasIpv6: Boolean
+    ): Result<Unit> {
+        val payload = buildJsonObject {
+            put("tunFd", tunFd)
+            put("mtu", mtu)
+            put("localDns", localDns)
+            put("remoteDns", remoteDns)
+            put("networkId", networkId)
+            put("mode", mode.name)
+            put("defaultVpnKey", defaultVpnKey)
+            put("hasIpv6", hasIpv6)
+        }
+        return exec("start_tun", payload).map { }
+    }
+
+    override fun updateTun(
+        mode: NetworkMode,
+        networkId: String,
+        localDns: String,
+        remoteDns: String,
+        defaultVpnKey: String,
+        hasIpv6: Boolean?
+    ) {
+        val payload = buildJsonObject {
+            put("mode", mode.name)
+            put("networkId", networkId)
+            put("localDns", localDns)
+            put("remoteDns", remoteDns)
+            put("defaultVpnKey", defaultVpnKey)
+            if (hasIpv6 != null) put("hasIpv6", hasIpv6)
+        }
+        exec("update_tun", payload)
+    }
+
+    override fun stopTun() {
+        exec("stop_tun")
+    }
+
+    override fun probeUrl(request: ProbeRequest): ProbeResult {
+        val payload = json.parseToJsonElement(json.encodeToString(ProbeRequest.serializer(), request))
+        val data = exec("probe_url", payload).getOrElse {
+            return ProbeResult(ok = false, error = it.message ?: "probe failed")
+        } ?: return ProbeResult(ok = false, error = "empty response")
+        return try {
+            json.decodeFromJsonElement(ProbeResult.serializer(), data)
+        } catch (e: Exception) {
+            ProbeResult(ok = false, error = e.message ?: "decode error")
+        }
+    }
+
+    override fun autoTuneDpi(networkId: String, domain: String, port: Int, timeoutMs: Int): AutoTuneResult {
+        val payload = buildJsonObject {
+            put("networkId", networkId)
+            put("domain", domain)
+            put("port", port)
+            put("timeoutMs", timeoutMs)
+        }
+        val data = exec("autotune_dpi", payload).getOrNull() ?: return AutoTuneResult(domain = domain, ok = false)
+        return try {
+            json.decodeFromJsonElement(AutoTuneResult.serializer(), data)
+        } catch (_: Exception) {
+            AutoTuneResult(domain = domain, ok = false)
+        }
+    }
+
+    override fun setDpiStrategy(networkId: String, domain: String, strategy: String) {
+        exec("set_dpi_strategy", buildJsonObject {
+            put("networkId", networkId)
+            put("domain", domain)
+            put("strategy", strategy)
+        })
+    }
+
+    override fun listDpiPresets(): List<String> {
+        val data = exec("list_dpi_presets").getOrNull() ?: return emptyList()
+        return try {
+            data.jsonArray.mapNotNull { it.jsonPrimitive.contentOrNull }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+}

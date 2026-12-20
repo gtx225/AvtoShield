@@ -1,0 +1,239 @@
+package ru.avtoshield.vpn.model
+
+import kotlinx.serialization.Serializable
+
+@Serializable
+enum class RouteKind {
+    DIRECT,
+    DPI_BYPASS,
+    VPN,
+    BLOCK
+}
+
+@Serializable
+enum class NetworkMode {
+    NORMAL,
+    WHITELIST
+}
+
+@Serializable
+enum class ModeOverride {
+    AUTO,
+    FORCE_NORMAL,
+    FORCE_WHITELIST
+}
+
+@Serializable
+enum class AppRuleMode {
+    AUTO,
+    FORCE_DIRECT,
+    FORCE_DPI,
+    FORCE_VPN_AUTO,
+    PIN_SERVER,
+    BLOCK
+}
+
+@Serializable
+enum class ServerTag {
+    WHITELIST,
+    GEMINI,
+    YOUTUBE,
+    AUTO,
+    GAMING
+}
+
+@Serializable
+enum class EngineBackendKind {
+    XRAY,
+    SING_BOX,
+    HYSTERIA2
+}
+
+@Serializable
+data class ServerEntry(
+    val key: String,
+    val label: String,
+    val protocol: String,
+    val engine: EngineBackendKind = EngineBackendKind.XRAY,
+    val outboundJson: String,
+    val subscriptionId: String,
+    val address: String = "",
+    val port: Int = 0,
+    val tags: Set<ServerTag> = emptySet(),
+    val globalLatencyMs: Long = 0L,
+    val lastGlobalOk: Long = 0L,
+    val supported: Boolean = true,
+    val unsupportedReason: String = ""
+)
+
+@Serializable
+data class SubscriptionConfig(
+    val id: String,
+    val name: String,
+    val url: String,
+    val sendHwid: Boolean = true,
+    val autoUpdateHours: Int = 6,
+    val lastUpdatedMs: Long = 0L,
+    val lastError: String = "",
+    val serverCount: Int = 0,
+    val enabled: Boolean = true,
+    val uploadBytes: Long = 0L,
+    val downloadBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val expireEpochSec: Long = 0L
+)
+
+@Serializable
+data class ScoreRecord(
+    val score: Double = 0.50,
+    val success: Int = 0,
+    val fail: Int = 0,
+    val avgLatencyMs: Long = 0L,
+    val lastOkMs: Long = 0L,
+    val lastErr: String = "",
+    val badUntilMs: Long = 0L,
+    val uses: Int = 0,
+    val whitelistVerified: Boolean = false
+)
+
+@Serializable
+data class AppRule(
+    val packageName: String,
+    val mode: AppRuleMode = AppRuleMode.AUTO,
+    val pinnedServerKey: String? = null,
+    val customProbeDomains: List<String> = emptyList()
+)
+
+@Serializable
+data class AppRuntimeState(
+    val packageName: String,
+    val appLabel: String = "",
+    val currentRoute: RouteKind = RouteKind.DIRECT,
+    val currentServerKey: String? = null,
+    val currentDpiStrategy: String? = null,
+    val score: Double = 0.50,
+    val healthOk: Boolean = true,
+    val lastReason: String = "",
+    val recentDomains: List<String> = emptyList(),
+    val txBytes: Long = 0L,
+    val rxBytes: Long = 0L,
+    val lastActiveMs: Long = 0L,
+    val isSystem: Boolean = false
+)
+
+@Serializable
+data class DpiStrategyRecord(
+    val networkId: String,
+    val domain: String,
+    val strategy: String,
+    val latencyMs: Long = 0L,
+    val lastTestedMs: Long = 0L,
+    val ok: Boolean = true
+)
+
+@Serializable
+data class TelemetryEvent(
+    val pkg: String = "",
+    val domain: String = "",
+    val dstIp: String = "",
+    val dstPort: Int = 0,
+    val proto: String = "tcp",
+    val route: String = "DIRECT",
+    val strategy: String = "",
+    val outcome: String = "ok",
+    val txBytes: Long = 0L,
+    val rxBytes: Long = 0L,
+    val latencyMs: Long = 0L,
+    val error: String = "",
+    val ts: Long = 0L
+)
+
+@Serializable
+data class RouteDecision(
+    val kind: RouteKind,
+    val serverKey: String = "",
+    val dpiStrategy: String = "",
+    val dropQuic: Boolean = false
+)
+
+@Serializable
+data class ProbeRequest(
+    val mode: RouteKind,
+    val serverKey: String = "",
+    val strategy: String = "",
+    val url: String,
+    val timeoutMs: Int = 6000,
+    val readBody: Boolean = false,
+    val maxBytes: Int = 16384,
+    val headers: Map<String, String> = emptyMap()
+)
+
+@Serializable
+data class ProbeResult(
+    val ok: Boolean = false,
+    val statusCode: Int = 0,
+    val latencyMs: Long = 0L,
+    val finalUrl: String = "",
+    val bodySnippet: String = "",
+    val regionBlocked: Boolean = false,
+    val error: String = ""
+)
+
+@Serializable
+data class AutoTuneResult(
+    val domain: String = "",
+    val bestStrategy: String = "",
+    val bestLatencyMs: Long = 0L,
+    val ok: Boolean = false,
+    val candidates: List<StrategyTestInfo> = emptyList()
+)
+
+@Serializable
+data class StrategyTestInfo(
+    val strategy: String = "",
+    val ok: Boolean = false,
+    val latencyMs: Long = 0L,
+    val error: String = ""
+)
+
+@Serializable
+data class BrainLogEntry(
+    val ts: Long,
+    val level: String, // INFO, WARN, SWITCH, WL, DPI, ERROR
+    val pkg: String = "",
+    val message: String
+)
+
+@Serializable
+data class AppSettings(
+    val modeOverride: ModeOverride = ModeOverride.AUTO,
+    val rootNfqwsEnabled: Boolean = false,
+    val nfqwsBinaryPath: String = "/data/local/tmp/nfqws",
+    val nfqwsExtraPortsUdp: String = "9000:16000,50000:50100",
+    val autoStartOnBoot: Boolean = false,
+    val splitDnsEnabled: Boolean = true,
+    val localDns: String = "77.88.8.8",
+    val remoteDns: String = "1.1.1.1",
+    val ruProbeUrls: List<String> = listOf(
+        "https://vk.com/",
+        "https://www.gosuslugi.ru/",
+        "https://ya.ru/",
+        "https://max.ru/"
+    ),
+    val globalProbeUrls: List<String> = listOf(
+        "https://connectivitycheck.gstatic.com/generate_204",
+        "https://www.google.com/generate_204",
+        "https://1.1.1.1/cdn-cgi/trace"
+    ),
+    val activeScanCooldownSec: Int = 180
+)
+
+@Serializable
+data class PersistedState(
+    val subscriptions: List<SubscriptionConfig> = emptyList(),
+    val servers: List<ServerEntry> = emptyList(),
+    val rules: Map<String, AppRule> = emptyMap(),
+    val scores: Map<String, Map<String, ScoreRecord>> = emptyMap(),
+    val dpiStrategies: Map<String, DpiStrategyRecord> = emptyMap(),
+    val settings: AppSettings = AppSettings()
+)

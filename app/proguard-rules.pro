@@ -1,0 +1,2 @@
+-keep class ru.avtoshield.vpn.engine.GoCoreNative { *; }
+-keep class ru.avtoshield.vpn.model.** { *; }
