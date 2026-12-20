@@ -78,3 +78,15 @@ cd core-go && go test -v ./... && ./build_android.sh && cd ..
 # 3. Установить на подключённый телефон
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
+
+## Лицензии и используемые библиотеки
+
+Собственный код **АвтоЩит (AvtoShield)** распространяется по лицензии **[MIT](LICENSE)**.
+
+В проекте используются открытые зависимости (их исходные файлы не модифицируются):
+- **[XTLS/Xray-core](https://github.com/XTLS/Xray-core)** (`v1.260327.0`) — **MPL-2.0**
+- **[SagerNet/gvisor](https://github.com/SagerNet/gvisor)** / **[google/gvisor](https://github.com/google/gvisor)** — **Apache-2.0**
+- **AndroidX / Jetpack Compose / Kotlinx Coroutines & Serialization** — **Apache-2.0**
+- **JUnit 5** (только для тестов) — **EPL-2.0**
+
+Опциональный **`nfqws`** (`zapret`) **не входит** в состав APK и не распространяется с проектом — используется только если пользователь самостоятельно разместил бинарник на устройстве и включил root-режим.
