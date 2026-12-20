@@ -1,5 +1,8 @@
 package ru.avtoshield.vpn.ui
 
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -43,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -54,6 +58,7 @@ import ru.avtoshield.vpn.model.RouteKind
 import ru.avtoshield.vpn.model.ServerEntry
 import ru.avtoshield.vpn.ui.theme.Amber
 import ru.avtoshield.vpn.ui.theme.AmberSoft
+import ru.avtoshield.vpn.ui.theme.BgDark
 import ru.avtoshield.vpn.ui.theme.BorderDark
 import ru.avtoshield.vpn.ui.theme.Emerald
 import ru.avtoshield.vpn.ui.theme.EmeraldSoft
@@ -76,6 +81,7 @@ fun AppsScreen(vm: MainViewModel) {
     var filter by remember { mutableStateOf("ALL") }
     var hideSystem by remember { mutableStateOf(true) }
     var editingApp by remember { mutableStateOf<AppRuntimeState?>(null) }
+    val context = LocalContext.current
 
     val serverByKey = remember(servers) { servers.associateBy { it.key } }
 
@@ -141,6 +147,47 @@ fun AppsScreen(vm: MainViewModel) {
         }
 
         Spacer(Modifier.height(8.dp))
+
+        if (appStates.size < 20) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = SurfaceDark),
+                border = BorderStroke(1.dp, Amber),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp)
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Text(
+                        "Видно только ${appStates.size} прилож. (ограничение прошивки)",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Amber
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Разрешите «Доступ к списку установленных приложений» в настройках (на Vivo/Xiaomi/HyperOS он часто выключен по умолчанию).",
+                        fontSize = 11.sp,
+                        color = TextSecondary
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { vm.refreshInstalledApps() }) {
+                            Text("Обновить")
+                        }
+                        Button(
+                            onClick = {
+                                val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                                    .setData(Uri.fromParts("package", context.packageName, null))
+                                context.startActivity(intent)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Amber)
+                        ) {
+                            Text("Открыть настройки", color = BgDark)
+                        }
+                    }
+                }
+            }
+        }
 
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(filtered, key = { it.packageName }) { app ->

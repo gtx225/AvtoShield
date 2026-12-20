@@ -93,7 +93,7 @@ class AvtoShieldVpnService : VpnService(), GoCoreNative.HostCallbacks {
 
         // Register installed packages with the Brain for UI and seed rules.
         scope.launch {
-            app.brain.registerInstalledApps(loadInstalledApps())
+            app.refreshInstalledApps()
         }
 
         val netInfo = inspectActiveNetwork()
@@ -363,30 +363,6 @@ class AvtoShieldVpnService : VpnService(), GoCoreNative.HostCallbacks {
             }
         }
         return bestInfo ?: NetInfo("net:unknown", "Нет активной сети", null, false)
-    }
-
-    private fun loadInstalledApps(): List<Triple<String, String, Boolean>> {
-        return try {
-            val pm = packageManager
-            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                PackageManager.ApplicationInfoFlags.of(0)
-            } else null
-            val list = if (flags != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getInstalledApplications(flags)
-            } else {
-                @Suppress("DEPRECATION")
-                pm.getInstalledApplications(0)
-            }
-            list.filter { it.packageName != packageName }
-                .map { info ->
-                    val label = try { pm.getApplicationLabel(info).toString() } catch (_: Exception) { info.packageName }
-                    val isSys = (info.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
-                    Triple(info.packageName, label, isSys)
-                }
-                .sortedBy { it.second.lowercase() }
-        } catch (_: Exception) {
-            emptyList()
-        }
     }
 
     private fun createNotificationChannel() {

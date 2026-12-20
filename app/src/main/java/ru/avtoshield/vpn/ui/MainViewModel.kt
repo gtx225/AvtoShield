@@ -50,6 +50,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun scanAllApps() = brain.scanAllApps()
 
+    fun refreshInstalledApps() {
+        viewModelScope.launch(Dispatchers.IO) {
+            app.refreshInstalledApps()
+        }
+    }
+
     fun checkWhitelistNow() {
         viewModelScope.launch(Dispatchers.IO) {
             brain.detectWhitelistMode(immediate = true)

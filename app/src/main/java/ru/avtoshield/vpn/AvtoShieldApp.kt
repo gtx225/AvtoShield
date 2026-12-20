@@ -1,6 +1,10 @@
 package ru.avtoshield.vpn
 
 import android.app.Application
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.os.Build
 import android.provider.Settings
 import ru.avtoshield.vpn.brain.BrainController
 import ru.avtoshield.vpn.data.JsonStore
@@ -26,5 +30,58 @@ class AvtoShieldApp : Application() {
             backend = goCore,
             deviceIdProvider = { deviceId }
         )
+    }
+
+    /**
+     * Loads installed apps for UI and routing rules.
+     * Falls back to launcher-intent query when OEM privacy gates block getInstalledApplications().
+     */
+    fun refreshInstalledApps(): Int {
+        val pm = packageManager
+        val collected = linkedMapOf<String, Triple<String, String, Boolean>>()
+
+        try {
+            val list = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getInstalledApplications(0)
+            }
+            for (info in list) {
+                if (info.packageName == packageName) continue
+                val label = try { pm.getApplicationLabel(info).toString() } catch (_: Exception) { info.packageName }
+                val isSys = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                collected[info.packageName] = Triple(info.packageName, label, isSys)
+            }
+        } catch (e: Exception) {
+            brain.log("WARN", "Не удалось прочитать список приложений (getInstalledApplications): ${e.message}")
+        }
+
+        if (collected.size < 5) {
+            try {
+                val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(0))
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.queryIntentActivities(intent, 0)
+                }
+                for (ri in resolved) {
+                    val info = ri.activityInfo?.applicationInfo ?: continue
+                    if (info.packageName == packageName || info.packageName in collected) continue
+                    val label = try { ri.loadLabel(pm).toString() } catch (_: Exception) { info.packageName }
+                    val isSys = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                    collected[info.packageName] = Triple(info.packageName, label, isSys)
+                }
+            } catch (e: Exception) {
+                brain.log("WARN", "Не удалось прочитать launcher-приложения: ${e.message}")
+            }
+        }
+
+        val sorted = collected.values.sortedBy { it.second.lowercase() }
+        if (sorted.isNotEmpty()) {
+            brain.registerInstalledApps(sorted)
+        }
+        return sorted.size
     }
 }

@@ -66,11 +66,26 @@ class MainActivity : ComponentActivity() {
                     ActivityResultContracts.RequestPermission()
                 ) { /* no-op */ }
 
+                val oemAppsPermission = "com.android.permission.GET_INSTALLED_APPS"
+
                 LaunchedEffect(Unit) {
+                    vm.refreshInstalledApps()
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                         ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
                     ) {
                         notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        val hasOemPerm = try {
+                            packageManager.getPermissionInfo(oemAppsPermission, 0)
+                            true
+                        } catch (_: Exception) {
+                            false
+                        }
+                        if (hasOemPerm &&
+                            ContextCompat.checkSelfPermission(this@MainActivity, oemAppsPermission) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            notifPermissionLauncher.launch(oemAppsPermission)
+                        }
                     }
                 }
 
@@ -134,5 +149,10 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        vm.refreshInstalledApps()
     }
 }
