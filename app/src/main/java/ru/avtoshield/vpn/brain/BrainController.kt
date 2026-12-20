@@ -365,11 +365,11 @@ class BrainController(
                         }
                         scoreMatrix.penalize(pkg, ScoreMatrix.ROUTE_DPI, reason = reason, amount = 0.40, cooldownMs = cooldownMs)
                         scoreMatrix.penalize(pkg, ScoreMatrix.ROUTE_DIRECT, reason = reason, amount = 0.40, cooldownMs = cooldownMs)
-                        log("WARN", "DPI-обход для $domain не пробил — подбираю VPN для ${appLabels[pkg] ?: pkg}", pkg)
+                        log("WARN", "TLS-стратегия для $domain не подошла — подбираю VPN для ${appLabels[pkg] ?: pkg}", pkg)
                         probeAndOptimizeApp(pkg, force = true, skipDirectAndDpi = true)
                         persist()
                     } else {
-                        log("WARN", "DPI-обход для $domain не пробил")
+                        log("WARN", "TLS-стратегия для $domain не подошла")
                     }
                 }
             } finally {
@@ -478,7 +478,7 @@ class BrainController(
         if (mode == NetworkMode.WHITELIST) {
             if (rootNfqws.isRunning) {
                 rootNfqws.stop()
-                log("DPI", "Root nfqws поставлен на паузу (режим «Белые списки»)")
+                log("DPI", "Root nfqws поставлен на паузу (режим WL)")
             }
             return
         }
@@ -599,7 +599,7 @@ class BrainController(
                 exitLoc = Regex("(?m)^loc=([A-Z]{2})").find(traceRes.bodySnippet)?.groupValues?.get(1).orEmpty()
                 if (exitLoc in setOf("RU", "BY", "CN", "IR", "KP", "SY", "CU")) {
                     scoreMatrix.penalize(pkg, candidate.key, "region-block:$exitLoc", 0.45)
-                    log("WARN", "$label: ${candidate.label} имеет заблокированный регион ($exitLoc), пробую другой", pkg)
+                    log("WARN", "$label: ${candidate.label} не подходит по региону ($exitLoc), пробую другой", pkg)
                     continue
                 }
             }

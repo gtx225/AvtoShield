@@ -219,11 +219,11 @@ fun SettingsLogScreen(vm: MainViewModel) {
                         border = BorderStroke(1.dp, BorderDark)
                     ) {
                         Column(modifier = Modifier.padding(14.dp)) {
-                            Text("DPI-обход и Root (nfqws)", fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                            Text("TLS-адаптация и Root (nfqws)", fontWeight = FontWeight.SemiBold, color = TextPrimary)
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                if (rootAvailable) "Root (su) обнаружен — можно включить ядерный nfqws для TCP и UDP (игры/Discord)."
-                                else "Root не найден — работает встроенный userspace-обход DPI по доменам.",
+                                if (rootAvailable) "Root (su) обнаружен — можно включить внешний бинарник nfqws для TCP и UDP."
+                                else "Root не найден — работает встроенная userspace TLS-адаптация по доменам.",
                                 fontSize = 12.sp,
                                 color = if (rootAvailable) Emerald else TextSecondary
                             )

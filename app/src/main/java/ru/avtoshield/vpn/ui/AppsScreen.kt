@@ -359,7 +359,7 @@ private fun AppRuleSheet(
 private fun ruleLabel(mode: AppRuleMode): String = when (mode) {
     AppRuleMode.AUTO -> "Авто (умный)"
     AppRuleMode.FORCE_DIRECT -> "Всегда DIRECT"
-    AppRuleMode.FORCE_DPI -> "DPI-обход"
+    AppRuleMode.FORCE_DPI -> "TLS-тюнинг"
     AppRuleMode.FORCE_VPN_AUTO -> "Авто-VPN"
     AppRuleMode.PIN_SERVER -> "Свой сервер"
     AppRuleMode.BLOCK -> "Блокировать"

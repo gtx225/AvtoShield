@@ -139,7 +139,7 @@ fun HomeScreen(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        if (mode == NetworkMode.WHITELIST) "Белые списки" else "Обычная сеть",
+                        if (mode == NetworkMode.WHITELIST) "Режим WL" else "Обычная сеть",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
@@ -249,7 +249,7 @@ fun HomeScreen(
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             StatCard(Modifier.weight(1f), "Напрямую", "$directCount", Emerald)
-            StatCard(Modifier.weight(1f), "DPI-обход", "$dpiCount", Amber)
+            StatCard(Modifier.weight(1f), "TLS-тюнинг", "$dpiCount", Amber)
             StatCard(Modifier.weight(1f), "Через VPN", "$vpnCount", Indigo)
         }
 
@@ -262,10 +262,10 @@ fun HomeScreen(
             border = BorderStroke(1.dp, BorderDark)
         ) {
             Column(modifier = Modifier.padding(14.dp)) {
-                Text("Режим «Белые списки»", fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                Text("Режим WL (БС)", fontWeight = FontWeight.SemiBold, color = TextPrimary)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "В «Авто» приложение само определяет БС, отключает DPI-обход и переводит нужные приложения на рабочие WL-серверы.",
+                    "В «Авто» приложение само определяет режим WL, ставит TLS-адаптацию на паузу и переводит нужные приложения на рабочие WL-серверы.",
                     fontSize = 12.sp,
                     color = TextSecondary
                 )
