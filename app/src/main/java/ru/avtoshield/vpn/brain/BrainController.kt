@@ -2,10 +2,12 @@ package ru.avtoshield.vpn.brain
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -114,6 +116,9 @@ class BrainController(
     private val lastRoutineWlLogMs = java.util.concurrent.atomic.AtomicLong(0L)
 
     @Volatile
+    private var pendingNetworkCheckJob: Job? = null
+
+    @Volatile
     private var defaultVpnKey: String = ""
 
     @Volatile
@@ -195,10 +200,19 @@ class BrainController(
             }
             val dnsInfo = if (!localDns.isNullOrBlank()) ", DNS=$localDns" else ""
             log("INFO", "Смена сети: $label ($newNetId$dnsInfo, IPv6=${if (hasIpv6) "да" else "нет"})")
-            _wlCheckStatus.value = "Определяю режим сети..."
             // Push updated LocalDNS/NetworkID/HasIPv6 into gVisor immediately before WL HTTP probes run.
             syncTunConfig()
-            scope.launch {
+            // Debounce WL probe by 4s on real network switches so Wi-Fi <-> LTE handoff, routes,
+            // and DNS finish settling before RU/global probes run.
+            pendingNetworkCheckJob?.cancel()
+            val delayMs = if (prevNetId == "default") 0L else 4_000L
+            _wlCheckStatus.value = if (delayMs > 0L) {
+                "Смена сети, проверю через ${delayMs / 1000} с..."
+            } else {
+                "Определяю режим сети..."
+            }
+            pendingNetworkCheckJob = scope.launch {
+                if (delayMs > 0L) delay(delayMs)
                 detectWhitelistMode(immediate = true)
                 syncTunConfig()
             }
