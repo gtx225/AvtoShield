@@ -1,6 +1,9 @@
 package ru.avtoshield.vpn.ui
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -37,10 +40,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ru.avtoshield.vpn.BuildConfig
 import ru.avtoshield.vpn.ui.theme.Amber
 import ru.avtoshield.vpn.ui.theme.BorderDark
 import ru.avtoshield.vpn.ui.theme.Emerald
@@ -59,6 +65,7 @@ fun SettingsLogScreen(vm: MainViewModel) {
     val settings by vm.settings.collectAsState()
     val rootAvailable by vm.rootAvailable.collectAsState()
     val logs by vm.logs.collectAsState()
+    val context = LocalContext.current
 
     var section by remember { mutableIntStateOf(0) }
     var subName by remember { mutableStateOf("") }
@@ -288,6 +295,39 @@ fun SettingsLogScreen(vm: MainViewModel) {
                                 "Локальные сети (10/8, 172.16/12, 192.168/16) и Tailscale (100.64/10) всегда идут напрямую.",
                                 fontSize = 11.sp,
                                 color = TextSecondary
+                            )
+                        }
+                    }
+                }
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = SurfaceDark),
+                        border = BorderStroke(1.dp, BorderDark)
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Text("О приложении", fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "АвтоЩит v${BuildConfig.VERSION_NAME}",
+                                fontSize = 13.sp,
+                                color = TextPrimary
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                "Сборка ${BuildConfig.BUILD_TYPE} · MIT License · Без зашитых подписок и ключей",
+                                fontSize = 11.sp,
+                                color = TextSecondary
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            val repoUrl = "https://github.com/gtx225/AvtoShield"
+                            Text(
+                                text = "GitHub: github.com/gtx225/AvtoShield",
+                                fontSize = 13.sp,
+                                color = Indigo,
+                                textDecoration = TextDecoration.Underline,
+                                modifier = Modifier.clickable {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(repoUrl)))
+                                }
                             )
                         }
                     }
