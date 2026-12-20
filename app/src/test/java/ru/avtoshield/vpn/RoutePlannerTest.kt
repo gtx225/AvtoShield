@@ -29,7 +29,7 @@ class RoutePlannerTest {
         )
         assertEquals(
             RouteKind.DIRECT,
-            planner.decide("com.google.android.apps.bard", "", "100.102.125.53", 443, "tcp", NetworkMode.WHITELIST, "cell", null, allServers).kind
+            planner.decide("com.google.android.apps.bard", "", "100.64.0.1", 443, "tcp", NetworkMode.WHITELIST, "cell", null, allServers).kind
         )
         assertEquals(
             RouteKind.DIRECT,
