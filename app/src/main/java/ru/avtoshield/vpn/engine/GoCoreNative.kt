@@ -5,6 +5,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -51,10 +52,14 @@ class GoCoreNative : ProxyEngineBackend {
     private external fun nativeRegister()
     private external fun nativeCommand(cmdJson: String): String
 
+    private var registered = false
+
+    @Synchronized
     fun registerCallbacks(host: HostCallbacks) {
         callbacks = host
-        if (loaded) {
+        if (loaded && !registered) {
             nativeRegister()
+            registered = true
         }
     }
 
@@ -74,7 +79,7 @@ class GoCoreNative : ProxyEngineBackend {
     @Suppress("unused")
     fun onSelectRoute(pkg: String, domain: String, dstIp: String, dstPort: Int, proto: String): String {
         val decision = callbacks?.selectRoute(pkg, domain, dstIp, dstPort, proto)
-            ?: RouteDecision(RouteKind.DIRECT)
+            ?: RouteDecision(RouteKind.BLOCK)
         return json.encodeToString(RouteDecision.serializer(), decision)
     }
 
@@ -149,6 +154,7 @@ class GoCoreNative : ProxyEngineBackend {
         networkId: String,
         mode: NetworkMode,
         defaultVpnKey: String,
+        splitDns: Boolean,
         hasIpv6: Boolean
     ): Result<Unit> {
         val payload = buildJsonObject {
@@ -157,6 +163,7 @@ class GoCoreNative : ProxyEngineBackend {
             put("localDns", localDns)
             put("remoteDns", remoteDns)
             put("networkId", networkId)
+            put("splitDns", splitDns)
             put("mode", mode.name)
             put("defaultVpnKey", defaultVpnKey)
             put("hasIpv6", hasIpv6)
@@ -170,9 +177,11 @@ class GoCoreNative : ProxyEngineBackend {
         localDns: String,
         remoteDns: String,
         defaultVpnKey: String,
+        splitDns: Boolean,
         hasIpv6: Boolean?
     ) {
         val payload = buildJsonObject {
+            put("splitDns", splitDns)
             put("mode", mode.name)
             put("networkId", networkId)
             put("localDns", localDns)
@@ -182,6 +191,38 @@ class GoCoreNative : ProxyEngineBackend {
         }
         exec("update_tun", payload)
     }
+
+    fun detach(host: HostCallbacks) {
+        if (callbacks === host) callbacks = null
+    }
+
+    fun traffic(): Pair<Long, Long> {
+        val data = exec("traffic").getOrNull() as? JsonObject ?: return 0L to 0L
+        fun bytes(name: String) = data[name]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
+        return bytes("rx") to bytes("tx")
+    }
+
+    fun share(address: String, password: String, key: String) =
+        exec("share", buildJsonObject {
+            put("address", address)
+            put("password", password)
+            put("key", key)
+        }).isSuccess
+
+    fun gateway(ip: String, keys: List<String>, seeds: List<String>): List<String> {
+        val result = exec("gateway", buildJsonObject {
+            put("address", ip)
+            put("keys", json.encodeToJsonElement(keys))
+            put("seeds", json.encodeToJsonElement(seeds))
+        }).getOrNull() ?: return emptyList()
+        return result.jsonArray.map { it.jsonPrimitive.content }
+    }
+
+    fun guestTraffic() = exec("guest_stats").getOrNull()?.jsonArray?.map { entry ->
+        (entry as? JsonObject)?.values?.sumOf { it.jsonPrimitive.content.toLongOrNull() ?: 0L } ?: 0L
+    }.orEmpty()
+
+    fun unshare() { exec("unshare") }
 
     override fun stopTun() {
         exec("stop_tun")

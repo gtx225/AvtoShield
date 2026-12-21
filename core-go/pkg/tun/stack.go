@@ -43,23 +43,28 @@ type Config struct {
 	NetworkID   string
 	NetworkMode protocol.NetworkMode
 	HasIPv6     bool
+	SplitDNS    bool
+	DefaultKey  string
+	GuestKeys   []string
 }
 
 // Stack wraps a gVisor netstack connected to the Android VpnService TUN fd.
 type Stack struct {
-	mu          sync.RWMutex
-	cfg         Config
-	tunFile     *os.File
-	ipStack     *stack.Stack
-	linkEP      *channel.Endpoint
-	eng         engine.ProxyEngine
-	dpiStore    *dpi.StrategyStore
-	ctx         context.Context
-	cancel      context.CancelFunc
-	ipDomains   sync.Map // string(ip) -> string(domain)
-	defaultVpn  string   // fallback VPN server key for foreign DNS during whitelist mode
-	telemetryCh chan protocol.TelemetryEvent
-	wg          sync.WaitGroup
+	mu             sync.RWMutex
+	cfg            Config
+	tunFile        *os.File
+	ipStack        *stack.Stack
+	linkEP         *channel.Endpoint
+	eng            engine.ProxyEngine
+	dpiStore       *dpi.StrategyStore
+	ctx            context.Context
+	cancel         context.CancelFunc
+	ipDomains      sync.Map // string(ip) -> string(domain)
+	defaultVpn     string   // fallback VPN server key for foreign DNS during whitelist mode
+	telemetryCh    chan protocol.TelemetryEvent
+	wg             sync.WaitGroup
+	sent, received atomic.Uint64
+	guestFailures  int
 }
 
 // NewStack builds and starts a TUN gVisor netstack router bound to cfg.TunFD.
@@ -112,7 +117,7 @@ func NewStack(cfg Config, eng engine.ProxyEngine, dpiStore *dpi.StrategyStore) (
 
 	ctx, cancel := context.WithCancel(context.Background())
 	st := &Stack{
-		cfg:         cfg,
+		cfg: cfg, defaultVpn: cfg.DefaultKey,
 		tunFile:     tunFile,
 		ipStack:     s,
 		linkEP:      linkEP,
@@ -137,12 +142,15 @@ func NewStack(cfg Config, eng engine.ProxyEngine, dpiStore *dpi.StrategyStore) (
 }
 
 // UpdateConfig dynamically updates mode, DNS servers, network ID, IPv6 capability, or default WL/remote-DNS VPN key.
-func (st *Stack) UpdateConfig(mode protocol.NetworkMode, networkID, localDNS, remoteDNS, defaultVpnKey string, hasIPv6 *bool) {
+func (st *Stack) UpdateConfig(mode protocol.NetworkMode, networkID, localDNS, remoteDNS, defaultVpnKey string, hasIPv6 *bool, split bool) {
 	st.mu.Lock()
 	if mode != "" {
 		st.cfg.NetworkMode = mode
 	}
 	if networkID != "" {
+		if st.cfg.NetworkID != networkID {
+			st.ipDomains.Clear()
+		}
 		st.cfg.NetworkID = networkID
 	}
 	if localDNS != "" {
@@ -154,6 +162,7 @@ func (st *Stack) UpdateConfig(mode protocol.NetworkMode, networkID, localDNS, re
 	if hasIPv6 != nil {
 		st.cfg.HasIPv6 = *hasIPv6
 	}
+	st.cfg.SplitDNS = split
 	st.defaultVpn = defaultVpnKey
 	st.mu.Unlock()
 }
@@ -172,6 +181,10 @@ func (st *Stack) Close() error {
 	err := st.tunFile.Close()
 	st.wg.Wait()
 	return err
+}
+
+func (st *Stack) Traffic() map[string]uint64 {
+	return map[string]uint64{"tx": st.sent.Load(), "rx": st.received.Load()}
 }
 
 func (st *Stack) readLoop() {
@@ -193,6 +206,7 @@ func (st *Stack) readLoop() {
 		if n < 20 {
 			continue
 		}
+		st.sent.Add(uint64(n))
 		var proto tcpip.NetworkProtocolNumber
 		switch buf[0] >> 4 {
 		case 4:
@@ -219,7 +233,8 @@ func (st *Stack) writeLoop() {
 		}
 		view := pkt.ToView()
 		data := view.AsSlice()
-		_, _ = st.tunFile.Write(data)
+		n, _ := st.tunFile.Write(data)
+		st.received.Add(uint64(n))
 		view.Release()
 		pkt.DecRef()
 	}
@@ -256,6 +271,31 @@ func (st *Stack) telemetryLoop() {
 }
 
 func (st *Stack) emit(ev protocol.TelemetryEvent) {
+	if len(st.cfg.GuestKeys) > 0 {
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		if ev.Route != "VPN:"+st.defaultVpn {
+			return
+		}
+		if ev.Outcome == "ok" && ev.RxBytes > 0 {
+			st.guestFailures = 0
+			return
+		}
+		if ev.Outcome == "connect_fail" || ev.Outcome == "timeout" || (ev.Outcome == "blackhole" && ev.Proto == "tcp") {
+			st.guestFailures++
+			if st.guestFailures >= 3 {
+				keys := st.cfg.GuestKeys
+				for i, key := range keys {
+					if key == st.defaultVpn {
+						st.defaultVpn = keys[(i+1)%len(keys)]
+						break
+					}
+				}
+				st.guestFailures = 0
+			}
+		}
+		return
+	}
 	if ev.Timestamp == 0 {
 		ev.Timestamp = time.Now().UnixMilli()
 	}
@@ -336,6 +376,23 @@ func (st *Stack) dialVPN(serverKey, network, target string, dialTimeout time.Dur
 	}
 }
 
+func (st *Stack) owner(proto int, src string, sp int, dst string, dp int) string {
+	if len(st.cfg.GuestKeys) > 0 {
+		return "guest"
+	}
+	return protect.ResolveApp(proto, src, sp, dst, dp)
+}
+func (st *Stack) selectRoute(pkg, domain, dst string, port int, proto string) (string, string, string, bool) {
+	if len(st.cfg.GuestKeys) == 0 {
+		return protect.SelectRoute(pkg, domain, dst, port, proto)
+	}
+	_, key := st.snapshotConfig()
+	if key == "" || key == "direct" || key == "block" {
+		return "BLOCK", "", "", false
+	}
+	return "VPN", key, "", false
+}
+
 func (st *Stack) serveTCP(clientConn net.Conn, id stack.TransportEndpointID) {
 	defer clientConn.Close()
 	srcIP := id.RemoteAddress.String()
@@ -345,7 +402,7 @@ func (st *Stack) serveTCP(clientConn net.Conn, id stack.TransportEndpointID) {
 	dstAddr := net.JoinHostPort(dstIP, fmt.Sprintf("%d", dstPort))
 
 	// Resolve owning Android package via ConnectivityManager.getConnectionOwnerUid.
-	pkg := protect.ResolveApp(6, srcIP, srcPort, dstIP, dstPort)
+	pkg := st.owner(6, srcIP, srcPort, dstIP, dstPort)
 
 	// Peek initial payload. BoringSSL/curl/Chrome often write the 5-byte TLS record header
 	// separately before the handshake body, so reassemble the full TLS record before SNI parsing & desync.
@@ -396,7 +453,7 @@ func (st *Stack) serveTCP(clientConn net.Conn, id stack.TransportEndpointID) {
 		domain = st.lookupIPDomain(dstIP)
 	}
 
-	kindStr, serverKey, dpiStrategy, _ := protect.SelectRoute(pkg, domain, dstIP, dstPort, "tcp")
+	kindStr, serverKey, dpiStrategy, _ := st.selectRoute(pkg, domain, dstIP, dstPort, "tcp")
 	kind := protocol.RouteKind(kindStr)
 	cfg, _ := st.snapshotConfig()
 
@@ -423,7 +480,7 @@ func (st *Stack) serveTCP(clientConn net.Conn, id stack.TransportEndpointID) {
 	var vpnCancel context.CancelFunc
 	var dialErr error
 	target := dstAddr
-	if domain != "" {
+	if domain != "" && len(cfg.GuestKeys) == 0 {
 		// Pass domain name to Xray/VPN so remote server resolves cleanly without local DNS leak.
 		target = net.JoinHostPort(domain, fmt.Sprintf("%d", dstPort))
 	}
@@ -450,6 +507,9 @@ func (st *Stack) serveTCP(clientConn net.Conn, id stack.TransportEndpointID) {
 		remote, dialErr = dpi.DialWithStrategy(dialCtx, dstAddr, stratName, 8*time.Second)
 		cancel()
 	default:
+		if kind != protocol.RouteDirect {
+			return
+		}
 		dialCtx, cancel := context.WithTimeout(st.ctx, 8*time.Second)
 		remote, dialErr = protect.DialProtected(dialCtx, "tcp", dstAddr, 8*time.Second)
 		cancel()
@@ -477,6 +537,8 @@ func (st *Stack) serveTCP(clientConn net.Conn, id stack.TransportEndpointID) {
 		defer vpnCancel()
 	}
 	defer remote.Close()
+	stopClose := context.AfterFunc(st.ctx, func() { remote.Close(); clientConn.Close() })
+	defer stopClose()
 
 	// Forward peeked initial ClientHello/HTTP bytes first.
 	var txBytes, rxBytes atomic.Int64
@@ -568,9 +630,9 @@ func (st *Stack) serveUDP(clientConn *gonet.UDPConn, id stack.TransportEndpointI
 		return
 	}
 
-	pkg := protect.ResolveApp(17, srcIP, srcPort, dstIP, dstPort)
+	pkg := st.owner(17, srcIP, srcPort, dstIP, dstPort)
 	domain := st.lookupIPDomain(dstIP)
-	kindStr, serverKey, _, dropQuic := protect.SelectRoute(pkg, domain, dstIP, dstPort, "udp")
+	kindStr, serverKey, _, dropQuic := st.selectRoute(pkg, domain, dstIP, dstPort, "udp")
 	kind := protocol.RouteKind(kindStr)
 	cfg, _ := st.snapshotConfig()
 
@@ -599,7 +661,13 @@ func (st *Stack) serveUDP(clientConn *gonet.UDPConn, id stack.TransportEndpointI
 	var remote net.Conn
 	var vpnCancel context.CancelFunc
 	var err error
-	if kind == protocol.RouteVpn && st.eng != nil && serverKey != "" {
+	if kind != protocol.RouteDirect && kind != protocol.RouteVpn {
+		return
+	}
+	if kind == protocol.RouteVpn {
+		if st.eng == nil || serverKey == "" {
+			return
+		}
 		remote, vpnCancel, err = st.dialVPN(serverKey, "udp", dstAddr, 8*time.Second)
 	} else {
 		dialCtx, cancel := context.WithTimeout(st.ctx, 6*time.Second)
@@ -620,6 +688,8 @@ func (st *Stack) serveUDP(clientConn *gonet.UDPConn, id stack.TransportEndpointI
 		defer vpnCancel()
 	}
 	defer remote.Close()
+	stopClose := context.AfterFunc(st.ctx, func() { remote.Close(); clientConn.Close() })
+	defer stopClose()
 
 	var txBytes, rxBytes atomic.Int64
 	var wg sync.WaitGroup
@@ -681,23 +751,12 @@ func (st *Stack) serveDNS(clientConn *gonet.UDPConn) {
 	domain, qtype, _ := sniff.ParseDNSQueryName(query)
 	cfg, defaultVpn := st.snapshotConfig()
 
-	// If physical network has no global IPv6 and we're not forwarding via a VPN tunnel,
-	// return an instant empty NOERROR for AAAA so apps immediately use IPv4 without ENETUNREACH delays.
-	if qtype == 28 && !cfg.HasIPv6 && (defaultVpn == "" || sniff.IsRussianDomain(domain)) {
+	useRemoteVpn, allowLocal := dnsPolicy(cfg, defaultVpn, domain)
+	if qtype == 28 && !cfg.HasIPv6 && !useRemoteVpn {
 		if empty := buildEmptyDNSResponse(query); empty != nil {
 			_, _ = clientConn.Write(empty)
-			return
 		}
-	}
-
-	useRemoteVpn := false
-	if domain != "" && !sniff.IsRussianDomain(domain) {
-		// Foreign domains use VPN DNS during WHITELIST (mandatory) or if a default VPN server is active.
-		if cfg.NetworkMode == protocol.ModeWhitelist && defaultVpn != "" {
-			useRemoteVpn = true
-		} else if defaultVpn != "" {
-			useRemoteVpn = true
-		}
+		return
 	}
 
 	var resp []byte
@@ -719,7 +778,7 @@ func (st *Stack) serveDNS(clientConn *gonet.UDPConn) {
 	}
 
 	// Local DNS path (always used for RU domains, and as safe fallback in NORMAL mode).
-	if resp == nil && (cfg.NetworkMode == protocol.ModeNormal || sniff.IsRussianDomain(domain)) {
+	if resp == nil && allowLocal {
 		localAddr := net.JoinHostPort(cfg.LocalDNS, "53")
 		if conn, err := protect.DialProtected(ctx, "udp", localAddr, 3*time.Second); err == nil {
 			_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
@@ -733,10 +792,26 @@ func (st *Stack) serveDNS(clientConn *gonet.UDPConn) {
 		}
 	}
 
+	if resp == nil {
+		fail := bytes.Clone(query)
+		fail[2] |= 128
+		fail[3] = 2
+		_, _ = clientConn.Write(fail)
+		return
+	}
 	if resp != nil {
 		st.recordDNSAnswer(resp)
 		_, _ = clientConn.Write(bytes.Clone(resp))
 	}
+}
+
+// With split DNS disabled all queries use the tunnel when configured.
+func dnsPolicy(cfg Config, key, domain string) (remote, local bool) {
+	if len(cfg.GuestKeys) > 0 {
+		return key != "", false
+	}
+	localDomain := cfg.SplitDNS && sniff.IsRussianDomain(domain)
+	return key != "" && !localDomain, localDomain || (cfg.NetworkMode == protocol.ModeNormal && (cfg.SplitDNS || key == ""))
 }
 
 func buildEmptyDNSResponse(query []byte) []byte {

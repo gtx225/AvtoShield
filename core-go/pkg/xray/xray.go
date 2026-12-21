@@ -259,6 +259,9 @@ func (e *Engine) Dial(ctx context.Context, serverKey, network, addr string) (net
 	if err != nil {
 		return nil, fmt.Errorf("parse destination %s:%s: %w", network, addr, err)
 	}
+	if serverKey != "direct" && serverKey != "block" && !e.HasServer(serverKey) {
+		return nil, fmt.Errorf("outbound unavailable")
+	}
 	tag := tagFor(serverKey)
 	if serverKey == "direct" {
 		tag = "direct"

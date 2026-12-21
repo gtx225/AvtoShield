@@ -112,6 +112,7 @@ data class AppRuntimeState(
     val currentServerKey: String? = null,
     val currentDpiStrategy: String? = null,
     val score: Double = 0.50,
+    val latencyMs: Long = 0,
     val healthOk: Boolean = true,
     val lastReason: String = "",
     val recentDomains: List<String> = emptyList(),
@@ -206,6 +207,9 @@ data class BrainLogEntry(
 
 @Serializable
 data class AppSettings(
+    val smartSharing: Boolean = true,
+    val guestSeeds: List<String> = emptyList(),
+    val festiveHat: Boolean = true,
     val modeOverride: ModeOverride = ModeOverride.AUTO,
     val rootNfqwsEnabled: Boolean = false,
     val nfqwsBinaryPath: String = "/data/local/tmp/nfqws",

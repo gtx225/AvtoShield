@@ -11,6 +11,7 @@ import (
 	"avtoshield-core/pkg/engine"
 	"avtoshield-core/pkg/probe"
 	"avtoshield-core/pkg/protocol"
+	"avtoshield-core/pkg/sharing"
 	"avtoshield-core/pkg/tun"
 	_ "avtoshield-core/pkg/xray"
 )
@@ -22,6 +23,8 @@ type Runtime struct {
 	mu       sync.Mutex
 	eng      engine.ProxyEngine
 	tunStack *tun.Stack
+	proxy    *sharing.Proxy
+	guests   [2]*sharing.Guest
 	dpiStore *dpi.StrategyStore
 	netID    string
 }
@@ -71,14 +74,22 @@ func (rt *Runtime) Handle(rawCmd []byte) []byte {
 
 	case "stop_engine":
 		rt.mu.Lock()
-		defer rt.mu.Unlock()
-		if rt.tunStack != nil {
-			_ = rt.tunStack.Close()
-			rt.tunStack = nil
+		for i, g := range rt.guests {
+			g.Close()
+			rt.guests[i] = nil
 		}
-		if rt.eng != nil {
-			_ = rt.eng.Stop()
-			rt.eng = nil
+		rt.proxy.Close()
+		rt.proxy = nil
+		st := rt.tunStack
+		rt.tunStack = nil
+		eng := rt.eng
+		rt.eng = nil
+		rt.mu.Unlock()
+		if st != nil {
+			_ = st.Close()
+		}
+		if eng != nil {
+			_ = eng.Stop()
 		}
 		return marshalOK(map[string]any{"stopped": true})
 
@@ -135,6 +146,7 @@ func (rt *Runtime) Handle(rawCmd []byte) []byte {
 			LocalDNS      string               `json:"localDns"`
 			RemoteDNS     string               `json:"remoteDns"`
 			NetworkID     string               `json:"networkId"`
+			SplitDNS      bool                 `json:"splitDns"`
 			Mode          protocol.NetworkMode `json:"mode"`
 			DefaultVpnKey string               `json:"defaultVpnKey"`
 			HasIPv6       bool                 `json:"hasIpv6"`
@@ -158,20 +170,17 @@ func (rt *Runtime) Handle(rawCmd []byte) []byte {
 			RemoteDNS:   p.RemoteDNS,
 			NetworkID:   rt.netID,
 			NetworkMode: p.Mode,
-			HasIPv6:     p.HasIPv6,
+			HasIPv6:     p.HasIPv6, SplitDNS: p.SplitDNS, DefaultKey: p.DefaultVpnKey,
 		}, rt.eng, rt.dpiStore)
 		if err != nil {
 			return marshalErr(err)
-		}
-		if p.DefaultVpnKey != "" {
-			has6 := p.HasIPv6
-			st.UpdateConfig(p.Mode, rt.netID, p.LocalDNS, p.RemoteDNS, p.DefaultVpnKey, &has6)
 		}
 		rt.tunStack = st
 		return marshalOK(map[string]any{"started": true})
 
 	case "update_tun":
 		var p struct {
+			SplitDNS      bool                 `json:"splitDns"`
 			Mode          protocol.NetworkMode `json:"mode"`
 			NetworkID     string               `json:"networkId"`
 			LocalDNS      string               `json:"localDns"`
@@ -189,16 +198,97 @@ func (rt *Runtime) Handle(rawCmd []byte) []byte {
 		st := rt.tunStack
 		rt.mu.Unlock()
 		if st != nil {
-			st.UpdateConfig(p.Mode, p.NetworkID, p.LocalDNS, p.RemoteDNS, p.DefaultVpnKey, p.HasIPv6)
+			st.UpdateConfig(p.Mode, p.NetworkID, p.LocalDNS, p.RemoteDNS, p.DefaultVpnKey, p.HasIPv6, p.SplitDNS)
 		}
 		return marshalOK(map[string]any{"updated": true})
 
-	case "stop_tun":
+	case "guest_stats":
 		rt.mu.Lock()
 		defer rt.mu.Unlock()
-		if rt.tunStack != nil {
-			_ = rt.tunStack.Close()
-			rt.tunStack = nil
+		stats := make([]map[string]uint64, 2)
+		for i, g := range rt.guests {
+			if g != nil {
+				stats[i] = g.Stats()
+			}
+		}
+		return marshalOK(stats)
+	case "gateway":
+		var cfg struct {
+			Address string
+			Keys    []string
+			Seeds   [][]byte
+		}
+		if err := json.Unmarshal(cmd.Payload, &cfg); err != nil || len(cfg.Seeds) != 4 {
+			return marshalErr(fmt.Errorf("invalid guest settings"))
+		}
+		rt.mu.Lock()
+		defer rt.mu.Unlock()
+		if rt.tunStack == nil {
+			return marshalErr(fmt.Errorf("VPN is offline"))
+		}
+		rt.proxy.Close()
+		rt.proxy = nil
+		for i, g := range rt.guests {
+			g.Close()
+			rt.guests[i] = nil
+		}
+		for i := range rt.guests {
+			guest, err := sharing.OpenGuest(cfg.Address, i, cfg.Seeds[i*2], cfg.Seeds[i*2+1], cfg.Keys, rt.eng)
+			if err != nil {
+				for j, g := range rt.guests {
+					g.Close()
+					rt.guests[j] = nil
+				}
+				return marshalErr(err)
+			}
+			rt.guests[i] = guest
+		}
+		return marshalOK([]string{rt.guests[0].Profile, rt.guests[1].Profile})
+	case "share", "unshare":
+		rt.mu.Lock()
+		defer rt.mu.Unlock()
+		for i, g := range rt.guests {
+			g.Close()
+			rt.guests[i] = nil
+		}
+		rt.proxy.Close()
+		rt.proxy = nil
+		if cmd.Cmd == "share" {
+			var cfg sharing.Config
+			if err := json.Unmarshal(cmd.Payload, &cfg); err != nil {
+				return marshalErr(err)
+			}
+			if rt.tunStack == nil {
+				return marshalErr(fmt.Errorf("VPN is offline"))
+			}
+			p, err := sharing.Start(cfg, rt.eng)
+			if err != nil {
+				return marshalErr(err)
+			}
+			rt.proxy = p
+		}
+		return marshalOK(nil)
+	case "traffic":
+		rt.mu.Lock()
+		st := rt.tunStack
+		rt.mu.Unlock()
+		if st == nil {
+			return marshalOK(nil)
+		}
+		return marshalOK(st.Traffic())
+	case "stop_tun":
+		rt.mu.Lock()
+		for i, g := range rt.guests {
+			g.Close()
+			rt.guests[i] = nil
+		}
+		rt.proxy.Close()
+		rt.proxy = nil
+		st := rt.tunStack
+		rt.tunStack = nil
+		rt.mu.Unlock()
+		if st != nil {
+			_ = st.Close()
 		}
 		return marshalOK(map[string]any{"stopped": true})
 

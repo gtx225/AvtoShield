@@ -19,12 +19,7 @@ import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -39,9 +34,6 @@ import ru.avtoshield.vpn.ui.ServersScreen
 import ru.avtoshield.vpn.ui.SettingsLogScreen
 import ru.avtoshield.vpn.ui.theme.AvtoShieldTheme
 import ru.avtoshield.vpn.ui.theme.BgDark
-import ru.avtoshield.vpn.ui.theme.Emerald
-import ru.avtoshield.vpn.ui.theme.SurfaceDark
-import ru.avtoshield.vpn.ui.theme.TextSecondary
 
 class MainActivity : ComponentActivity() {
 
@@ -69,7 +61,6 @@ class MainActivity : ComponentActivity() {
                 val oemAppsPermission = "com.android.permission.GET_INSTALLED_APPS"
 
                 LaunchedEffect(Unit) {
-                    vm.refreshInstalledApps()
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                         ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
                     ) {
@@ -112,22 +103,7 @@ class MainActivity : ComponentActivity() {
                 Scaffold(
                     containerColor = BgDark,
                     bottomBar = {
-                        NavigationBar(containerColor = SurfaceDark) {
-                            tabs.forEachIndexed { idx, (title, icon) ->
-                                NavigationBarItem(
-                                    selected = tab == idx,
-                                    onClick = { tab = idx },
-                                    icon = { Icon(icon, contentDescription = title) },
-                                    label = { Text(title) },
-                                    colors = NavigationBarItemDefaults.colors(
-                                        selectedIconColor = Emerald,
-                                        selectedTextColor = Emerald,
-                                        unselectedIconColor = TextSecondary,
-                                        unselectedTextColor = TextSecondary
-                                    )
-                                )
-                            }
-                        }
+                        ru.avtoshield.vpn.ui.NavigationDock(tabs, tab) { tab = it }
                     }
                 ) { innerPadding ->
                     Box(

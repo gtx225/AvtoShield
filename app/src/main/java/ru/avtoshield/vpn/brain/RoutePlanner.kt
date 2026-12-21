@@ -12,7 +12,7 @@ import java.util.concurrent.ConcurrentHashMap
  * Pure decision engine determining the exact route for every (package, domain, dstIp) flow.
  *
  * Decision ladder:
- * 1. LAN / Tailscale IPs -> always DIRECT
+ * 1. Automatic LAN / Tailscale -> DIRECT
  * 2. Manual user rule (FORCE_DIRECT / FORCE_DPI / FORCE_VPN_AUTO / PIN_SERVER / BLOCK)
  * 3. WHITELIST mode -> NEVER uses DPI_BYPASS; RU-white stays DIRECT; everything else uses best WL/verified VPN
  * 4. NORMAL mode:
@@ -70,8 +70,8 @@ class RoutePlanner(
         servers: List<ServerEntry>,
         nowMs: Long = System.currentTimeMillis()
     ): RouteDecision {
-        // 1. Always bypass LAN & Tailscale.
-        if (SeedRules.isLanOrTailscaleIp(dstIp)) {
+        // 1. Automatic routes bypass LAN & Tailscale.
+        if ((rule == null || rule.mode == AppRuleMode.AUTO) && SeedRules.isLanOrTailscaleIp(dstIp)) {
             return RouteDecision(RouteKind.DIRECT)
         }
 
@@ -100,11 +100,12 @@ class RoutePlanner(
                     if (pinned != null) {
                         return RouteDecision(RouteKind.VPN, serverKey = pinned.key, dropQuic = isDpiApp)
                     }
-                    return pickVpnOrDirect(pkg, servers, whitelist, dropQuic = isDpiApp, nowMs = nowMs)
+                    return RouteDecision(RouteKind.BLOCK)
                 }
                 AppRuleMode.FORCE_VPN_AUTO -> {
                     val isDpiApp = SeedRules.classifyPackage(pkg) == SeedRules.AppProfile.DPI_PREFERRED || SeedRules.isDpiDomain(domain)
                     return pickVpnOrDirect(pkg, servers, whitelist, dropQuic = isDpiApp, nowMs = nowMs)
+                        .let { if (it.kind == RouteKind.VPN) it else RouteDecision(RouteKind.BLOCK) }
                 }
                 AppRuleMode.AUTO -> Unit
             }

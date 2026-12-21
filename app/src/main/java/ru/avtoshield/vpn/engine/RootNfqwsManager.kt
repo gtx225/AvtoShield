@@ -36,6 +36,7 @@ class RootNfqwsManager {
     }
 
     fun start(binaryPath: String, extraUdpPorts: String): Result<Unit> {
+        if (!binaryPath.matches(Regex("""/[a-zA-Z0-9._/-]+"""))) return Result.failure(IllegalArgumentException("Недопустимый путь"))
         if (!isRootAvailable()) return Result.failure(IllegalStateException("Root (su) не обнаружен"))
         if (!hasBinary(binaryPath)) return Result.failure(IllegalStateException("Бинарник nfqws не найден: $binaryPath"))
 

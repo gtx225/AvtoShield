@@ -74,11 +74,11 @@ object SubscriptionFetcher {
                 }
                 lastError = when {
                     parsed.hwidRequired -> "Сервер требует x-hwid — включите отправку HWID в настройках подписки"
-                    parsed.notice.isNotBlank() -> parsed.notice
+                    parsed.notice.isNotBlank() -> "Проверьте формат подписки"
                     else -> "В ответе не найдено ни одного сервера"
                 }
             } catch (e: Exception) {
-                lastError = e.message ?: e::class.simpleName.orEmpty()
+                lastError = "Не удалось загрузить подписку. Проверьте адрес и сеть."
             } finally {
                 conn?.disconnect()
             }

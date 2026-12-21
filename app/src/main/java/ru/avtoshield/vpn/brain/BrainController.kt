@@ -32,9 +32,14 @@ import ru.avtoshield.vpn.model.RouteKind
 import ru.avtoshield.vpn.model.ServerEntry
 import ru.avtoshield.vpn.model.SubscriptionConfig
 import ru.avtoshield.vpn.model.TelemetryEvent
+import ru.avtoshield.vpn.subscription.SubscriptionCatalog
+import ru.avtoshield.vpn.subscription.isSubscriptionUrl
 import ru.avtoshield.vpn.subscription.SubscriptionFetcher
 import ru.avtoshield.vpn.subscription.SubscriptionParser
+import ru.avtoshield.vpn.vpn.ConnectionState
+import ru.avtoshield.vpn.vpn.VpnState
 import java.util.UUID
+import kotlinx.coroutines.flow.update
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -50,6 +55,7 @@ class BrainController(
     private val deviceIdProvider: () -> String = { "android-default" }
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val probeDispatcher = Dispatchers.IO.limitedParallelism(3)
     private val opMutex = Mutex()
 
     private val loaded = store.load()
@@ -59,10 +65,16 @@ class BrainController(
     val telemetryEvaluator = TelemetryEvaluator(scoreMatrix)
     val routePlanner = RoutePlanner(scoreMatrix, dpiStrategies)
 
+    private val updater = ru.avtoshield.vpn.subscription.SubscriptionUpdater(backend, deviceIdProvider) { level, text ->
+        log(level, text)
+    }
     private val _subscriptions = MutableStateFlow(loaded.subscriptions)
     val subscriptions: StateFlow<List<SubscriptionConfig>> = _subscriptions.asStateFlow()
 
-    private val _servers = MutableStateFlow(loaded.servers)
+    private val catalog = SubscriptionCatalog(loaded.servers)
+    private val _refreshing = MutableStateFlow(emptySet<String>())
+    val refreshing = _refreshing.asStateFlow()
+    private val _servers = MutableStateFlow(catalog.routes)
     val servers: StateFlow<List<ServerEntry>> = _servers.asStateFlow()
 
     private val _rules = MutableStateFlow(loaded.rules)
@@ -71,8 +83,10 @@ class BrainController(
     private val _settings = MutableStateFlow(loaded.settings)
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
-    private val _vpnRunning = MutableStateFlow(false)
-    val vpnRunning: StateFlow<Boolean> = _vpnRunning.asStateFlow()
+    val connection = ConnectionState()
+    val vpnRunning = connection.running
+    val storageUnavailable get() = store.unavailable
+    val storageIssue = MutableStateFlow(if (store.unavailable) "Не удалось открыть хранилище. Данные не перезаписаны." else if (store.recovered) "Восстановлена резервная копия" else "")
 
     private val _networkMode = MutableStateFlow(whitelistDetector.currentMode(loaded.settings.modeOverride))
     val networkMode: StateFlow<NetworkMode> = _networkMode.asStateFlow()
@@ -98,11 +112,11 @@ class BrainController(
     private val _lastActivePkg = MutableStateFlow("")
     val lastActivePkg: StateFlow<String> = _lastActivePkg.asStateFlow()
 
-    private val _appStates = MutableStateFlow<Map<String, AppRuntimeState>>(emptyMap())
-    val appStates: StateFlow<Map<String, AppRuntimeState>> = _appStates.asStateFlow()
+    private val statistics = AppStatistics()
+    val appStates = statistics.states
 
-    private val _logs = MutableStateFlow<List<BrainLogEntry>>(emptyList())
-    val logs: StateFlow<List<BrainLogEntry>> = _logs.asStateFlow()
+    private val diagnostics = Diagnostics()
+    val logs = diagnostics.logs
 
     private val _dpiList = MutableStateFlow(dpiStrategies.allRecords())
     val dpiList: StateFlow<List<DpiStrategyRecord>> = _dpiList.asStateFlow()
@@ -123,9 +137,10 @@ class BrainController(
 
     @Volatile
     private var hasGlobalIpv6: Boolean = false
+    @Volatile private var networkDns: String? = null
 
     init {
-        scope.launch {
+        if (loaded.settings.rootNfqwsEnabled) scope.launch {
             _rootAvailable.value = rootNfqws.isRootAvailable()
             if (_rootAvailable.value) {
                 log("INFO", "Обнаружен root (su): доступен опциональный режим ядра nfqws")
@@ -136,7 +151,8 @@ class BrainController(
     }
 
     fun registerInstalledApps(apps: List<Triple<String, String, Boolean>>) {
-        val next = _appStates.value.toMutableMap()
+        val before = appStates.value
+        val next = before.toMutableMap()
         val mode = _networkMode.value
         val netId = _networkId.value
         val srvs = _servers.value
@@ -156,13 +172,16 @@ class BrainController(
                 )
             }
         }
-        _appStates.value = next
+        statistics.mergeNew(next)
     }
 
     fun setVpnRunning(running: Boolean) {
-        _vpnRunning.value = running
+        connection.set(if (running) VpnState.ONLINE else VpnState.STOPPING)
         if (!running) {
+            pendingNetworkCheckJob?.cancel()
             loadedServerCache.clear()
+            _networkId.value = "default"
+            networkDns = null
             if (rootNfqws.isRunning) {
                 rootNfqws.stop()
                 log("DPI", "Root nfqws остановлен вместе с VPN")
@@ -175,19 +194,19 @@ class BrainController(
 
     fun onNetworkChanged(newNetId: String, label: String, localDns: String?, hasIpv6: Boolean = false) {
         if (newNetId == "net:unknown") {
+            pendingNetworkCheckJob?.cancel()
+            _networkId.value = newNetId
             _networkLabel.value = label
             return
         }
         val prevNetId = _networkId.value
         val changed = newNetId != prevNetId
-        val dnsChanged = !localDns.isNullOrBlank() && localDns != _settings.value.localDns
+        val dnsChanged = localDns != networkDns
         val v6Changed = hasIpv6 != hasGlobalIpv6
         _networkId.value = newNetId
         _networkLabel.value = label
         hasGlobalIpv6 = hasIpv6
-        if (!localDns.isNullOrBlank()) {
-            _settings.value = _settings.value.copy(localDns = localDns)
-        }
+        networkDns = localDns?.takeIf { it.isNotBlank() }
         if (changed) {
             // Keep whitelistDetector aligned with current _networkMode so the immediate probe below
             // always triggers applyNetworkMode() on a real mode change (never sticks in old WHITELIST).
@@ -230,16 +249,17 @@ class BrainController(
         val netId = _networkId.value
         val srvs = _servers.value
         val rule = _rules.value[cleanPkg]
-        val dec = routePlanner.decide(cleanPkg, domain, dstIp, dstPort, proto, mode, netId, rule, srvs)
+        var dec = routePlanner.decide(cleanPkg, domain, dstIp, dstPort, proto, mode, netId, rule, srvs)
 
         // Ensure chosen VPN server is hot-loaded inside the single xray-core instance.
-        if (dec.kind == RouteKind.VPN && dec.serverKey.isNotBlank()) {
-            ensureServerLoaded(dec.serverKey)
+        if (dec.kind == RouteKind.VPN && !ensureServerLoaded(dec.serverKey)) {
+            dec = RouteDecision(RouteKind.BLOCK)
+            if (rule?.mode != AppRuleMode.PIN_SERVER) triggerAppProbe(cleanPkg, skipDirectAndDpi = true)
         }
 
         // Record lightweight runtime snapshot (without spamming StateFlow on unknown packets).
         if (cleanPkg != "unknown") {
-            val prev = _appStates.value[cleanPkg]
+            val prev = appStates.value[cleanPkg]
             val rec = scoreMatrix.get(cleanPkg, if (dec.kind == RouteKind.VPN) dec.serverKey else dec.kind.name)
             val domains = if (domain.isNotBlank()) {
                 (listOf(domain) + (prev?.recentDomains ?: emptyList())).distinct().take(6)
@@ -261,7 +281,12 @@ class BrainController(
                     lastReason = if (routeChanged) "" else prev?.lastReason.orEmpty(),
                     lastActiveMs = System.currentTimeMillis()
                 )
-                _appStates.value = _appStates.value + (cleanPkg to updated)
+                statistics.modify(cleanPkg) { latest ->
+                    if (latest == null) updated else updated.copy(
+                        txBytes = latest.txBytes, rxBytes = latest.rxBytes,
+                        latencyMs = if (routeChanged) 0 else latest.latencyMs
+                    )
+                }
             }
         }
 
@@ -271,10 +296,11 @@ class BrainController(
     fun onTelemetryBatch(events: List<TelemetryEvent>) {
         val now = System.currentTimeMillis()
         val mode = _networkMode.value
-        for (ev in events) {
+        val stale = mutableSetOf<Int>()
+        for ((index, ev) in events.withIndex()) {
             val pkg = ev.pkg
             val hasPkg = pkg.isNotBlank() && pkg != "unknown"
-            val prev = if (hasPkg) _appStates.value[pkg] else null
+            val prev = if (hasPkg) appStates.value[pkg] else null
             val staleDpi = hasPkg && TelemetryEvaluator.isStaleDpiEvent(
                 ev = ev,
                 mode = mode,
@@ -290,20 +316,15 @@ class BrainController(
                 }
             }
             if (!hasPkg) continue
-            if (prev != null) {
-                _appStates.value = _appStates.value + (pkg to prev.copy(
-                    txBytes = prev.txBytes + ev.txBytes,
-                    rxBytes = prev.rxBytes + ev.rxBytes,
-                    lastActiveMs = now,
-                    healthOk = if (staleDpi) prev.healthOk else (ev.outcome == "ok" || ev.outcome == "tls_ok")
-                ))
+            if (staleDpi) {
+                stale += index
+                continue
             }
-            if (staleDpi) continue
             val action = telemetryEvaluator.onEvent(ev, now)
             if (action.shouldFailover) {
                 val ruleMode = _rules.value[pkg]?.mode
                 // Never override an explicit user PIN_SERVER or react to idle push-notification blackholes.
-                if (ruleMode == AppRuleMode.PIN_SERVER || ev.domain == "notifications-pa.googleapis.com") {
+                if (ruleMode == AppRuleMode.PIN_SERVER || ruleMode == AppRuleMode.BLOCK || ruleMode == AppRuleMode.FORCE_DIRECT || ev.domain == "notifications-pa.googleapis.com") {
                     continue
                 }
                 log("SWITCH", "Автопереключение для ${appLabels[pkg] ?: pkg} [${ev.route}]: ${action.reason}", pkg)
@@ -341,6 +362,7 @@ class BrainController(
                 }
             }
         }
+        statistics.applyBatch(events, stale, now)
     }
 
     private fun triggerDomainAutoTune(
@@ -408,8 +430,13 @@ class BrainController(
 
     /** 1-tap "Не грузит" button from notification or UI. */
     fun reportAppNotLoading(pkg: String = _lastActivePkg.value) {
-        val target = pkg.ifBlank { return }
-        val state = _appStates.value[target]
+        val target = pkg.ifBlank { log("INFO", "Сначала откройте нужное приложение"); return }
+        val manual = rules.value[target]?.mode
+        if (manual != null && manual != AppRuleMode.AUTO) {
+            scope.launch { probeAndOptimizeApp(target, force = true) }
+            return
+        }
+        val state = appStates.value[target]
         val routeId = when (state?.currentRoute) {
             RouteKind.VPN -> state.currentServerKey ?: ScoreMatrix.ROUTE_DIRECT
             RouteKind.DPI_BYPASS -> ScoreMatrix.ROUTE_DPI
@@ -438,19 +465,21 @@ class BrainController(
             _wlCheckStatus.value = "Проверяю сеть (RU и зарубеж)..."
         }
 
+        val startNetwork = networkId.value
         val (ruOk, globalOk) = coroutineScope {
             val ruJobs = cfg.ruProbeUrls.map { url ->
-                async(Dispatchers.IO) {
+                async(probeDispatcher) {
                     backend.probeUrl(ProbeRequest(RouteKind.DIRECT, url = url, timeoutMs = 3500)).ok
                 }
             }
             val globalJobs = cfg.globalProbeUrls.map { url ->
-                async(Dispatchers.IO) {
+                async(probeDispatcher) {
                     backend.probeUrl(ProbeRequest(RouteKind.DIRECT, url = url, timeoutMs = 3500)).ok
                 }
             }
             ruJobs.awaitAll().count { it } to globalJobs.awaitAll().count { it }
         }
+        if (startNetwork != networkId.value || cfg.modeOverride != settings.value.modeOverride) return networkMode.value
         val sample = WhitelistDetector.MatrixSample(
             ruOkCount = ruOk,
             ruTotal = cfg.ruProbeUrls.size,
@@ -489,14 +518,14 @@ class BrainController(
 
     private fun syncRootNfqwsForMode(mode: NetworkMode) {
         val cfg = _settings.value
-        if (mode == NetworkMode.WHITELIST) {
+        if (mode == NetworkMode.WHITELIST || !cfg.rootNfqwsEnabled) {
             if (rootNfqws.isRunning) {
                 rootNfqws.stop()
                 log("DPI", "Root nfqws поставлен на паузу (режим WL)")
             }
             return
         }
-        if (_vpnRunning.value && cfg.rootNfqwsEnabled && _rootAvailable.value && !rootNfqws.isRunning) {
+        if (vpnRunning.value && cfg.rootNfqwsEnabled && _rootAvailable.value && !rootNfqws.isRunning) {
             val res = rootNfqws.start(cfg.nfqwsBinaryPath, cfg.nfqwsExtraPortsUdp)
             if (res.isSuccess) {
                 log("DPI", "Root nfqws запущен (${cfg.nfqwsExtraPortsUdp})")
@@ -507,12 +536,18 @@ class BrainController(
     }
 
     /** Tests and picks the best working route/server specifically for one app. */
-    suspend fun probeAndOptimizeApp(pkg: String, force: Boolean = false, skipDirectAndDpi: Boolean = false) {
-        val srvs = _servers.value.filter { it.supported }
+    suspend fun probeAndOptimizeApp(pkg: String, force: Boolean = false, skipDirectAndDpi: Boolean = false) =
+        kotlinx.coroutines.withContext(probeDispatcher) { probeApp(pkg, force, skipDirectAndDpi) }
+
+    private fun probeApp(pkg: String, force: Boolean, skipDirectAndDpi: Boolean) {
+        val currentRule = _rules.value[pkg]
+        val srvs = _servers.value.filter {
+            it.supported && (currentRule?.mode != AppRuleMode.PIN_SERVER || it.key == currentRule.pinnedServerKey)
+        }
         val mode = _networkMode.value
         val netId = _networkId.value
         val rule = _rules.value[pkg]
-        val prevDomains = _appStates.value[pkg]?.recentDomains.orEmpty()
+        val prevDomains = appStates.value[pkg]?.recentDomains.orEmpty()
         val probes = SeedRules.defaultProbesForPackage(pkg, prevDomains)
         val probe = probes.first()
         val label = appLabels[pkg] ?: pkg
@@ -528,8 +563,8 @@ class BrainController(
         val preferGeminiTag = pkg.lowercase().contains("bard") || pkg.lowercase().contains("gemini")
 
         // Step 1: Test DIRECT (skip when escalating straight to VPN, benched, or for geo-sensitive apps)
-        if (!skipDirectAndDpi && !directBenched && (rule?.mode == AppRuleMode.FORCE_DIRECT ||
-            (rule?.mode != AppRuleMode.FORCE_VPN_AUTO && !isGeoSensitive))
+        if ((!skipDirectAndDpi || rule?.mode == AppRuleMode.FORCE_DIRECT) && !directBenched && (rule?.mode == AppRuleMode.FORCE_DIRECT ||
+            (rule?.mode != AppRuleMode.FORCE_VPN_AUTO && rule?.mode != AppRuleMode.PIN_SERVER && !isGeoSensitive))
         ) {
             val directRes = backend.probeUrl(
                 ProbeRequest(RouteKind.DIRECT, url = probe.url, timeoutMs = 4000, readBody = probe.readBody)
@@ -544,6 +579,11 @@ class BrainController(
             } else {
                 scoreMatrix.penalize(pkg, ScoreMatrix.ROUTE_DIRECT, directRes.error.ifBlank { "HTTP ${directRes.statusCode}" }, 0.22)
             }
+        }
+
+        if (rule?.mode == AppRuleMode.FORCE_DIRECT) {
+            updateAppRuntime(pkg, RouteKind.DIRECT, null, null, false, "Прямой маршрут недоступен")
+            return
         }
 
         // Step 2: Test DPI_BYPASS in NORMAL mode only.
@@ -667,20 +707,21 @@ class BrainController(
             }
         }
         failedProbeBackoffUntilMs[pkg] = System.currentTimeMillis() + 15 * 60_000L
-        updateAppRuntime(pkg, RouteKind.VPN, null, null, false, "Рабочий маршрут не найден")
+        val fallback = routePlanner.decide(pkg, "", "", 443, "tcp", mode, netId, rule, srvs)
+        updateAppRuntime(pkg, fallback.kind, fallback.serverKey.ifBlank { null }, null, false, "Рабочий маршрут не найден")
         log("WARN", "$label: ни один маршрут не прошёл проверку (пауза 15 мин)", pkg)
     }
 
     /** Manual "Проверить все приложения" action requested by the user. */
     fun scanAllApps() {
-        if (_scanning.value) return
+        if (!_scanning.compareAndSet(false, true)) return
         scope.launch {
             opMutex.withLock {
                 _scanning.value = true
                 try {
                     _scanProgress.value = "Определяю режим сети..."
                     detectWhitelistMode(immediate = true)
-                    val targets = _appStates.value.values
+                    val targets = appStates.value.values
                         .filter {
                             val isSys = appIsSystem[it.packageName] ?: it.isSystem
                             val pkg = it.packageName
@@ -702,6 +743,7 @@ class BrainController(
         }
     }
 
+    @Synchronized
     fun updateAppRule(rule: AppRule) {
         _rules.value = _rules.value + (rule.packageName to rule)
         if (rule.mode == AppRuleMode.PIN_SERVER && !rule.pinnedServerKey.isNullOrBlank()) {
@@ -722,6 +764,7 @@ class BrainController(
         persist()
     }
 
+    @Synchronized
     fun setModeOverride(override: ModeOverride) {
         _settings.value = _settings.value.copy(modeOverride = override)
         val newMode = whitelistDetector.currentMode(override)
@@ -729,29 +772,38 @@ class BrainController(
         persist()
     }
 
+    @Synchronized
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
-        _settings.value = transform(_settings.value)
+        val requested = transform(_settings.value)
+        if (requested.rootNfqwsEnabled && !_rootAvailable.value) {
+            _rootAvailable.value = rootNfqws.isRootAvailable()
+            if (!_rootAvailable.value) log("WARN", "Root недоступен")
+        }
+        _settings.value = requested.copy(rootNfqwsEnabled = requested.rootNfqwsEnabled && _rootAvailable.value)
         syncRootNfqwsForMode(_networkMode.value)
         syncTunConfig()
         persist()
     }
 
-    fun addSubscription(name: String, url: String, sendHwid: Boolean) {
+    @Synchronized
+    fun addSubscription(name: String, url: String, sendHwid: Boolean): Boolean {
         val cleanUrl = url.trim()
-        if (cleanUrl.isBlank()) return
+        if (!isSubscriptionUrl(cleanUrl) || _subscriptions.value.any { it.url == cleanUrl }) return false
         val id = UUID.randomUUID().toString().take(8)
         val sub = SubscriptionConfig(id = id, name = name.ifBlank { "Подписка" }, url = cleanUrl, sendHwid = sendHwid)
         _subscriptions.value = _subscriptions.value + sub
         persist()
         scope.launch { refreshSubscription(id) }
+        return true
     }
 
-    fun importRawContent(name: String, content: String) {
+    @Synchronized
+    fun importRawContent(name: String, content: String): Boolean {
         val id = "import-${UUID.randomUUID().toString().take(6)}"
         val parsed = SubscriptionParser.parse(content, id)
         if (parsed.servers.isEmpty()) {
-            log("ERROR", "Импорт не удался: ${parsed.notice.ifBlank { "серверы не найдены" }}")
-            return
+            log("ERROR", "Импорт не удался: проверьте формат списка")
+            return false
         }
         val sub = SubscriptionConfig(
             id = id,
@@ -762,66 +814,44 @@ class BrainController(
         )
         _subscriptions.value = _subscriptions.value + sub
         mergeServersForSub(id, parsed.servers)
-        log("INFO", "Импортировано ${parsed.servers.size} серверов (${sub.name})")
+        log("INFO", "Импортировано ${parsed.servers.size} серверов")
         persist()
+        return true
     }
 
+    @Synchronized
     fun removeSubscription(id: String) {
-        val removedKeys = _servers.value.filter { it.subscriptionId == id }.map { it.key }
         _subscriptions.value = _subscriptions.value.filterNot { it.id == id }
-        val remaining = _servers.value.filterNot { it.subscriptionId == id }
-        _servers.value = remaining
-        removedKeys.forEach { k ->
-            loadedServerCache.remove(k)
-            if (backend.isAvailable) backend.removeServer(k)
-        }
-        scoreMatrix.pruneRemovedServers(remaining.map { it.key }.toSet())
-        refreshDefaultVpnKey()
+        mergeServersForSub(id, emptyList())
         persist()
     }
 
+    @Synchronized
     fun toggleSubscriptionHwid(id: String, enabled: Boolean) {
         _subscriptions.value = _subscriptions.value.map { if (it.id == id) it.copy(sendHwid = enabled) else it }
         persist()
     }
 
     suspend fun refreshSubscription(id: String): Boolean {
-        val sub = _subscriptions.value.firstOrNull { it.id == id } ?: return false
-        if (sub.url.isBlank()) return false
-        log("INFO", "Обновляю подписку «${sub.name}»...")
-
-        // 1. Try direct fetch first
-        var result = SubscriptionFetcher.fetchDirect(sub, deviceIdProvider())
-        // 2. Fallback through an active VPN server if direct fails
-        if (!result.ok && defaultVpnKey.isNotBlank() && backend.isAvailable) {
-            log("WARN", "Прямое обновление «${sub.name}» не удалось (${result.error}), пробую через VPN...")
-            val hdrs = buildMap {
-                put("User-Agent", "Happ/2.0")
-                put("Accept", "*/*")
-                if (sub.sendHwid) {
-                    put("x-hwid", SubscriptionFetcher.computeHwid(deviceIdProvider(), sub.id))
-                    put("x-device-os", "Android")
-                }
-            }
-            val pr = backend.probeUrl(
-                ProbeRequest(
-                    mode = RouteKind.VPN,
-                    serverKey = defaultVpnKey,
-                    url = sub.url,
-                    timeoutMs = 15000,
-                    readBody = true,
-                    maxBytes = 8 * 1024 * 1024,
-                    headers = hdrs
-                )
-            )
-            if (pr.ok && pr.bodySnippet.isNotBlank()) {
-                val parsed = SubscriptionParser.parse(pr.bodySnippet, id)
-                if (parsed.servers.isNotEmpty()) {
-                    result = SubscriptionFetcher.FetchResult(ok = true, servers = parsed.servers)
-                }
-            }
+        val sub = synchronized(this) {
+            val current = _subscriptions.value.firstOrNull { it.id == id } ?: return false
+            if (current.url.isBlank() || id in _refreshing.value) return false
+            _refreshing.value += id
+            current
         }
+        try {
+            val result = updater.fetch(sub, defaultVpnKey)
+            return applyRefresh(sub, result)
+        } finally {
+            synchronized(this) { _refreshing.value -= id }
+        }
+    }
 
+    @Synchronized
+    private fun applyRefresh(sub: SubscriptionConfig, result: SubscriptionFetcher.FetchResult): Boolean {
+        // A deletion or settings change while the network request was running wins.
+        if (sub !in _subscriptions.value) return false
+        val id = sub.id
         val now = System.currentTimeMillis()
         if (result.ok) {
             mergeServersForSub(id, result.servers)
@@ -836,14 +866,14 @@ class BrainController(
                     expireEpochSec = result.expireEpochSec
                 ) else it
             }
-            log("INFO", "Подписка «${sub.name}» обновлена: ${result.servers.size} серверов")
+            log("INFO", "Подписка обновлена: ${result.servers.size} серверов")
             persist()
             return true
         } else {
             _subscriptions.value = _subscriptions.value.map {
                 if (it.id == id) it.copy(lastError = result.error) else it
             }
-            log("ERROR", "Ошибка подписки «${sub.name}»: ${result.error}")
+            log("ERROR", "Ошибка обновления подписки")
             persist()
             return false
         }
@@ -856,11 +886,19 @@ class BrainController(
     }
 
     private fun mergeServersForSub(subId: String, newList: List<ServerEntry>) {
-        val others = _servers.value.filterNot { it.subscriptionId == subId }
-        val merged = (others + newList).distinctBy { it.key }
+        val previous = _servers.value
+        catalog.replace(subId, newList)
+        val merged = catalog.routes
         _servers.value = merged
-        scoreMatrix.pruneRemovedServers(merged.map { it.key }.toSet())
+        val keys = merged.mapTo(mutableSetOf()) { it.key }
+        for (server in previous) {
+            if (server.key in keys) continue
+            loadedServerCache.remove(server.key)
+            if (backend.isAvailable) backend.removeServer(server.key)
+        }
+        scoreMatrix.pruneRemovedServers(keys)
         refreshDefaultVpnKey()
+        syncTunConfig()
         recomputeAppStates()
     }
 
@@ -869,7 +907,8 @@ class BrainController(
         val netId = _networkId.value
         val srvs = _servers.value
         val rls = _rules.value
-        val next = _appStates.value.toMutableMap()
+        val before = appStates.value
+        val next = before.toMutableMap()
         for ((pkg, prev) in next) {
             val dec = routePlanner.decide(pkg, "", "", 443, "tcp", mode, netId, rls[pkg], srvs)
             if (prev.currentRoute != dec.kind || prev.currentServerKey != dec.serverKey.ifBlank { null }) {
@@ -882,16 +921,18 @@ class BrainController(
                 )
             }
         }
-        _appStates.value = next
+        statistics.reconcile(before, next)
     }
 
-    private fun ensureServerLoaded(key: String): Boolean {
+    @Synchronized
+    fun ensureServerLoaded(key: String): Boolean {
         if (!backend.isAvailable) return false
+        if (key.isBlank()) return false
         if (key in loadedServerCache) return true
         val srv = _servers.value.firstOrNull { it.key == key && it.supported } ?: return false
         val res = backend.upsertServer(key, srv.outboundJson)
         if (res.isFailure) {
-            log("ERROR", "Не удалось загрузить ${srv.label}: ${res.exceptionOrNull()?.message}")
+            log("ERROR", "Не удалось загрузить конфигурацию сервера")
             return false
         }
         loadedServerCache.add(key)
@@ -919,15 +960,16 @@ class BrainController(
     }
 
     private fun syncTunConfig() {
-        if (!backend.isAvailable || !_vpnRunning.value) return
+        if (!backend.isAvailable || !vpnRunning.value) return
         val cfg = _settings.value
         if (defaultVpnKey.isNotBlank()) ensureServerLoaded(defaultVpnKey)
         backend.updateTun(
             mode = _networkMode.value,
             networkId = _networkId.value,
-            localDns = cfg.localDns,
+            localDns = networkDns ?: cfg.localDns,
             remoteDns = cfg.remoteDns,
             defaultVpnKey = defaultVpnKey,
+            splitDns = cfg.splitDnsEnabled,
             hasIpv6 = hasGlobalIpv6
         )
     }
@@ -948,45 +990,46 @@ class BrainController(
         healthOk: Boolean,
         reason: String
     ) {
-        val prev = _appStates.value[pkg]
         val rec = scoreMatrix.get(pkg, if (route == RouteKind.VPN && serverKey != null) serverKey else route.name)
-        _appStates.value = _appStates.value + (pkg to (prev ?: AppRuntimeState(
-            packageName = pkg,
-            appLabel = appLabels[pkg] ?: pkg,
-            isSystem = appIsSystem[pkg] ?: false
-        )).copy(
-            currentRoute = route,
-            currentServerKey = serverKey,
-            currentDpiStrategy = dpiStrategy,
-            score = rec.score,
-            healthOk = healthOk,
-            lastReason = reason,
-            lastActiveMs = System.currentTimeMillis()
-        ))
+        statistics.modify(pkg) { prev ->
+            (prev ?: AppRuntimeState(packageName = pkg, appLabel = appLabels[pkg] ?: pkg,
+                isSystem = appIsSystem[pkg] ?: false)).copy(
+                currentRoute = route, currentServerKey = serverKey, currentDpiStrategy = dpiStrategy,
+                score = rec.score, latencyMs = rec.avgLatencyMs, healthOk = healthOk,
+                lastReason = reason, lastActiveMs = System.currentTimeMillis()
+            )
+        }
+    }
+
+    fun prepareDefaultServer(): String {
+        refreshDefaultVpnKey()
+        return defaultVpnKey.takeIf { ensureServerLoaded(it) }.orEmpty()
     }
 
     fun getDefaultVpnKey(): String = defaultVpnKey
 
-    fun clearLogs() {
-        _logs.value = emptyList()
-    }
+    fun clearLogs() = diagnostics.clear()
 
-    fun log(level: String, message: String, pkg: String = "") {
-        val entry = BrainLogEntry(System.currentTimeMillis(), level, pkg, message)
-        _logs.value = (listOf(entry) + _logs.value).take(250)
-    }
+    @Suppress("UNUSED_PARAMETER")
+    fun log(level: String, message: String, pkg: String = "") = diagnostics.record(level, message)
 
+    @Synchronized
     fun persist() {
-        store.save(
-            PersistedState(
+        try {
+            store.save(
+                PersistedState(
                 subscriptions = _subscriptions.value,
-                servers = _servers.value,
+                servers = catalog.entries,
                 rules = _rules.value,
                 scores = scoreMatrix.snapshot(),
                 dpiStrategies = dpiStrategies.snapshot(),
                 settings = _settings.value
             )
-        )
+            )
+        } catch (_: java.io.IOException) {
+            storageIssue.value = "Не удалось сохранить данные. Проверьте свободное место."
+            log("ERROR", storageIssue.value)
+        }
     }
 
     private fun extractHost(url: String): String {

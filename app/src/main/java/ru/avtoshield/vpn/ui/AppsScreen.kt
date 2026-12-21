@@ -1,6 +1,14 @@
 package ru.avtoshield.vpn.ui
 
 import android.content.Intent
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.core.graphics.drawable.toBitmap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import android.net.Uri
 import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
@@ -15,7 +23,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -87,7 +94,7 @@ fun AppsScreen(vm: MainViewModel) {
 
     val filtered = remember(appStates, query, filter, hideSystem, rules) {
         appStates.values
-            .filter { !hideSystem || !it.isSystem || it.packageName.contains("youtube") || it.packageName.contains("bard") }
+            .filter { !hideSystem || !it.isSystem }
             .filter {
                 query.isBlank() ||
                     it.appLabel.contains(query, ignoreCase = true) ||
@@ -148,7 +155,7 @@ fun AppsScreen(vm: MainViewModel) {
 
         Spacer(Modifier.height(8.dp))
 
-        if (appStates.size < 20) {
+        if (appStates.size in 1..19) {
             Card(
                 colors = CardDefaults.cardColors(containerColor = SurfaceDark),
                 border = BorderStroke(1.dp, Amber),
@@ -158,14 +165,14 @@ fun AppsScreen(vm: MainViewModel) {
             ) {
                 Column(modifier = Modifier.padding(12.dp)) {
                     Text(
-                        "Видно только ${appStates.size} прилож. (ограничение прошивки)",
+                        "Доступно приложений: ${appStates.size}",
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Amber
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "Разрешите «Доступ к списку установленных приложений» в настройках (на Vivo/Xiaomi/HyperOS он часто выключен по умолчанию).",
+                        "Если список неполный, проверьте доступ к установленным приложениям в настройках телефона.",
                         fontSize = 11.sp,
                         color = TextSecondary
                     )
@@ -190,6 +197,19 @@ fun AppsScreen(vm: MainViewModel) {
         }
 
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (filtered.isEmpty()) {
+                item {
+                    Text(
+                        if (appStates.isEmpty()) "Список приложений пока пуст."
+                        else "Ничего не найдено. Измените запрос или фильтры.",
+                        color = TextSecondary
+                    )
+                    OutlinedButton(onClick = {
+                        if (appStates.isEmpty()) vm.refreshInstalledApps()
+                        else { query = ""; filter = "ALL"; hideSystem = false }
+                    }) { Text(if (appStates.isEmpty()) "Обновить" else "Показать все приложения") }
+                }
+            }
             items(filtered, key = { it.packageName }) { app ->
                 val rule = rules[app.packageName]
                 val serverLabel = app.currentServerKey?.let { serverByKey[it]?.label }
@@ -239,10 +259,10 @@ private fun AppRowCard(
     onClick: () -> Unit
 ) {
     val (badgeText, badgeColor, badgeBg) = when (app.currentRoute) {
-        RouteKind.DIRECT -> Triple("DIRECT", Emerald, EmeraldSoft)
+        RouteKind.DIRECT -> Triple("Напрямую", Emerald, EmeraldSoft)
         RouteKind.DPI_BYPASS -> Triple("DPI ${app.currentDpiStrategy ?: ""}".trim(), Amber, AmberSoft)
         RouteKind.VPN -> Triple(serverLabel ?: "VPN", Indigo, IndigoSoft)
-        RouteKind.BLOCK -> Triple("BLOCK", Rose, RoseSoft)
+        RouteKind.BLOCK -> Triple("Блок", Rose, RoseSoft)
     }
 
     Card(
@@ -256,6 +276,14 @@ private fun AppRowCard(
             modifier = Modifier.padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val pm = LocalContext.current.packageManager
+            val icon by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, app.packageName) {
+                value = withContext(Dispatchers.IO) {
+                    runCatching { pm.getApplicationIcon(app.packageName).toBitmap(108,108).asImageBitmap() }.getOrNull()
+                }
+            }
+            icon?.let { Image(it, null, Modifier.size(36.dp)) } ?: Spacer(Modifier.size(36.dp))
+            Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     app.appLabel.ifBlank { app.packageName },
@@ -278,12 +306,15 @@ private fun AppRowCard(
                         color = Amber
                     )
                 }
+                if (app.lastReason.isBlank() && (rule == null || rule.mode == AppRuleMode.AUTO)) {
+                    Text("Автовыбор по сети и сервису", fontSize = 11.sp, color = TextSecondary)
+                }
                 if (app.lastReason.isNotBlank()) {
                     Text(app.lastReason, fontSize = 11.sp, color = TextSecondary, maxLines = 1)
                 }
             }
             Spacer(Modifier.width(8.dp))
-            Column(horizontalAlignment = Alignment.End) {
+            Column(Modifier.widthIn(max = 112.dp), horizontalAlignment = Alignment.End) {
                 Surface(shape = RoundedCornerShape(8.dp), color = badgeBg) {
                     Text(
                         badgeText,
@@ -296,7 +327,7 @@ private fun AppRowCard(
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "балл ${"%.2f".format(app.score)}",
+                    if (app.latencyMs > 0) "${app.latencyMs} мс" else "Нет замера",
                     fontSize = 11.sp,
                     color = TextSecondary
                 )

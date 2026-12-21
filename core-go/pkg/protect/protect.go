@@ -74,7 +74,7 @@ func SelectRoute(pkg, domain, dstIP string, dstPort int, proto string) (kind, se
 	fn := routeFn
 	mu.RUnlock()
 	if fn == nil {
-		return "DIRECT", "", "", false
+		return "BLOCK", "", "", false
 	}
 	return fn(pkg, domain, dstIP, dstPort, proto)
 }

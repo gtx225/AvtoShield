@@ -1,7 +1,16 @@
 package ru.avtoshield.vpn.ui
 
 import android.content.Intent
-import android.net.Uri
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import androidx.compose.material3.AlertDialog
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.material3.TextButton
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import ru.avtoshield.vpn.model.SubscriptionConfig
+import androidx.core.net.toUri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -61,6 +70,7 @@ import java.util.Locale
 
 @Composable
 fun SettingsLogScreen(vm: MainViewModel) {
+    var errorsOnly by remember { mutableStateOf(false) }
     val subs by vm.subscriptions.collectAsState()
     val settings by vm.settings.collectAsState()
     val rootAvailable by vm.rootAvailable.collectAsState()
@@ -71,21 +81,39 @@ fun SettingsLogScreen(vm: MainViewModel) {
     var subName by remember { mutableStateOf("") }
     var subUrl by remember { mutableStateOf("") }
     var sendHwid by remember { mutableStateOf(true) }
-    var importText by remember { mutableStateOf("") }
+    val refreshing by vm.refreshing.collectAsState()
+    val scope = rememberCoroutineScope()
+    var saving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
     var showImport by remember { mutableStateOf(false) }
+    var pending by remember { mutableStateOf<SubscriptionConfig?>(null) }
+
+    pending?.let { sub ->
+        AlertDialog(
+            onDismissRequest = { pending = null },
+            title = { Text("Удалить «${sub.name}»?") },
+            text = { Text("Серверы из других подписок останутся в списке.") },
+            confirmButton = {
+                TextButton(onClick = { vm.removeSubscription(sub.id); pending = null }) {
+                    Text("Удалить", color = Rose)
+                }
+            },
+            dismissButton = { TextButton(onClick = { pending = null }) { Text("Отмена") } }
+        )
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
-        Text("Настройки и лог", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+        Text("Настройки", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
         Spacer(Modifier.height(10.dp))
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(selected = section == 0, onClick = { section = 0 }, label = { Text("Подписки") })
             FilterChip(selected = section == 1, onClick = { section = 1 }, label = { Text("Система") })
-            FilterChip(selected = section == 2, onClick = { section = 2 }, label = { Text("Лог (${logs.size})") })
+            FilterChip(selected = section == 2, onClick = { section = 2 }, label = { Text("Журнал (${logs.size})") })
         }
 
         Spacer(Modifier.height(10.dp))
@@ -98,10 +126,18 @@ fun SettingsLogScreen(vm: MainViewModel) {
                         border = BorderStroke(1.dp, BorderDark)
                     ) {
                         Column(modifier = Modifier.padding(14.dp)) {
-                            Text("Добавить подписку", fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf("По ссылке", "Из текста").forEachIndexed { index, label ->
+                                    FilterChip(
+                                        enabled = !saving, selected = showImport == (index == 1),
+                                        onClick = { showImport = index == 1; error = null },
+                                        label = { Text(label) }
+                                    )
+                                }
+                            }
                             Spacer(Modifier.height(8.dp))
                             OutlinedTextField(
-                                value = subName,
+                                enabled = !saving, value = subName,
                                 onValueChange = { subName = it },
                                 label = { Text("Название (необязательно)") },
                                 singleLine = true,
@@ -109,77 +145,60 @@ fun SettingsLogScreen(vm: MainViewModel) {
                             )
                             Spacer(Modifier.height(6.dp))
                             OutlinedTextField(
-                                value = subUrl,
-                                onValueChange = { subUrl = it },
-                                label = { Text("Ссылка Happ JSON / base64 / vless://") },
-                                singleLine = true,
+                                enabled = !saving, value = subUrl,
+                                onValueChange = { subUrl = it; error = null },
+                                label = { Text(if (showImport) "JSON, Base64 или vless://" else "Ссылка на подписку") },
+                                singleLine = !showImport,
+                                visualTransformation = if (showImport) VisualTransformation.None else PasswordVisualTransformation(),
+                                minLines = if (showImport) 3 else 1,
+                                maxLines = if (showImport) 6 else 1,
+                                isError = error != null,
                                 modifier = Modifier.fillMaxWidth()
                             )
-                            Spacer(Modifier.height(6.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text("Отправлять x-hwid", fontSize = 13.sp, color = TextPrimary)
-                                Switch(checked = sendHwid, onCheckedChange = { sendHwid = it })
+                            error?.let { Text(it, color = Rose, fontSize = 13.sp) }
+                            if (!showImport) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Отправлять ID устройства (HWID)", Modifier.weight(1f), fontSize = 13.sp)
+                                    Switch(enabled = !saving, checked = sendHwid, onCheckedChange = { sendHwid = it })
+                                }
                             }
                             Spacer(Modifier.height(8.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                Button(
-                                    onClick = {
-                                        if (subUrl.isNotBlank()) {
-                                            vm.addSubscription(subName, subUrl, sendHwid)
-                                            subName = ""
-                                            subUrl = ""
+                            Button(
+                                enabled = !saving && subUrl.isNotBlank(),
+                                onClick = {
+                                    saving = true
+                                    scope.launch {
+                                        try {
+                                            val ok = vm.saveSubscription(subName.trim(), subUrl, showImport, sendHwid)
+                                            error = when {
+                                                ok -> { subName = ""; subUrl = ""; null }
+                                                showImport -> "Серверы не найдены. Проверьте формат списка."
+                                                subs.any { it.url == subUrl.trim() } -> "Эта подписка уже добавлена."
+                                                else -> "Укажите адрес HTTP(S). Для vless:// выберите «Из текста»."
+                                            }
+                                        } catch (_: java.io.IOException) {
+                                            error = "Не удалось записать данные. Проверьте место на устройстве."
+                                        } finally {
+                                            saving = false
                                         }
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                    colors = ButtonDefaults.buttonColors(containerColor = Emerald)
-                                ) {
-                                    Text("Добавить")
-                                }
-                                OutlinedButton(onClick = { showImport = !showImport }) {
-                                    Text("Импорт")
-                                }
-                            }
-                            if (showImport) {
-                                Spacer(Modifier.height(8.dp))
-                                OutlinedTextField(
-                                    value = importText,
-                                    onValueChange = { importText = it },
-                                    label = { Text("Вставь JSON или vless:// / base64") },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(100.dp)
-                                )
-                                Spacer(Modifier.height(6.dp))
-                                Button(
-                                    onClick = {
-                                        if (importText.isNotBlank()) {
-                                            vm.importRaw("Импорт", importText)
-                                            importText = ""
-                                            showImport = false
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text("Импортировать список")
-                                }
-                            }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text(if (saving) "Сохранение…" else if (showImport) "Импортировать" else "Добавить подписку") }
                         }
                     }
                 }
 
-                if (subs.isNotEmpty()) {
+                if (subs.any { it.url.isNotBlank() }) {
                     item {
                         OutlinedButton(
                             onClick = { vm.refreshAllSubscriptions() },
+                            enabled = refreshing.isEmpty(),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Icon(Icons.Rounded.Refresh, contentDescription = null)
                             Spacer(Modifier.width(6.dp))
-                            Text("Обновить все подписки")
+                            Text(if (refreshing.isEmpty()) "Обновить все подписки" else "Обновление…")
                         }
                     }
                 }
@@ -193,7 +212,18 @@ fun SettingsLogScreen(vm: MainViewModel) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(s.name, fontWeight = FontWeight.SemiBold, color = TextPrimary)
-                                    Text("Серверов: ${s.serverCount} · x-hwid: ${if (s.sendHwid) "вкл" else "выкл"}", fontSize = 11.sp, color = TextSecondary)
+                                    val source = when {
+                                        s.id in refreshing -> "Обновление…"
+                                        s.url.isBlank() -> "Из текста"
+                                        s.sendHwid -> "HWID включён"
+                                        else -> "HWID выключен"
+                                    }
+                                    Text("Серверов: ${s.serverCount} · $source", fontSize = 12.sp, color = TextSecondary)
+                                    if (s.expireEpochSec > 0) {
+                                        val until = SimpleDateFormat("dd.MM.yyyy", androidx.compose.ui.platform.LocalConfiguration.current.locales[0]).format(Date(s.expireEpochSec * 1000))
+                                        Text("До $until", fontSize = 12.sp, color = TextSecondary)
+                                    }
+                                    if (s.totalBytes > 0) Text("Осталось " + volume((s.totalBytes - s.downloadBytes - s.uploadBytes).coerceAtLeast(0)), fontSize = 12.sp)
                                     if (s.downloadBytes > 0) {
                                         val gb = s.downloadBytes / (1024.0 * 1024.0 * 1024.0)
                                         Text("Трафик: ${"%.1f".format(gb)} ГБ", fontSize = 11.sp, color = TextSecondary)
@@ -202,8 +232,8 @@ fun SettingsLogScreen(vm: MainViewModel) {
                                         Text("Ошибка: ${s.lastError}", fontSize = 11.sp, color = Rose)
                                     }
                                 }
-                                Switch(checked = s.sendHwid, onCheckedChange = { vm.toggleSubscriptionHwid(s.id, it) })
-                                IconButton(onClick = { vm.removeSubscription(s.id) }) {
+                                if (s.url.isNotBlank()) Switch(enabled = s.id !in refreshing, checked = s.sendHwid, onCheckedChange = { vm.toggleSubscriptionHwid(s.id, it) })
+                                IconButton(onClick = { pending = s }) {
                                     Icon(Icons.Rounded.Delete, contentDescription = "Удалить", tint = Rose)
                                 }
                             }
@@ -214,52 +244,13 @@ fun SettingsLogScreen(vm: MainViewModel) {
 
             1 -> LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 item {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-                        border = BorderStroke(1.dp, BorderDark)
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp)) {
-                            Text("TLS-адаптация и Root (nfqws)", fontWeight = FontWeight.SemiBold, color = TextPrimary)
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                if (rootAvailable) "Root (su) обнаружен — можно включить внешний бинарник nfqws для TCP и UDP."
-                                else "Root не найден — работает встроенная userspace TLS-адаптация по доменам.",
-                                fontSize = 12.sp,
-                                color = if (rootAvailable) Emerald else TextSecondary
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text("Режим ядра nfqws", color = TextPrimary)
-                                Switch(
-                                    checked = settings.rootNfqwsEnabled,
-                                    enabled = rootAvailable,
-                                    onCheckedChange = { en -> vm.updateSettings { it.copy(rootNfqwsEnabled = en) } }
-                                )
-                            }
-                            if (rootAvailable) {
-                                OutlinedTextField(
-                                    value = settings.nfqwsBinaryPath,
-                                    onValueChange = { p -> vm.updateSettings { it.copy(nfqwsBinaryPath = p) } },
-                                    label = { Text("Путь к nfqws") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                Spacer(Modifier.height(6.dp))
-                                OutlinedTextField(
-                                    value = settings.nfqwsExtraPortsUdp,
-                                    onValueChange = { p -> vm.updateSettings { it.copy(nfqwsExtraPortsUdp = p) } },
-                                    label = { Text("UDP-порты (игры/Discord)") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                        }
+                    Text("Внешний вид", color = Emerald, fontWeight = FontWeight.SemiBold)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Новогодняя шапка", Modifier.weight(1f))
+                        Switch(settings.festiveHat, { on -> vm.updateSettings { it.copy(festiveHat = on) } })
                     }
                 }
+                item { SharingCard(vm) }
                 item {
                     Card(
                         colors = CardDefaults.cardColors(containerColor = SurfaceDark),
@@ -292,10 +283,57 @@ fun SettingsLogScreen(vm: MainViewModel) {
                             }
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                "Локальные сети (10/8, 172.16/12, 192.168/16) и Tailscale (100.64/10) всегда идут напрямую.",
+                                "В режиме «Авто» локальные сети идут напрямую. При выключенном Split-DNS все запросы идут через доступный VPN-сервер.",
                                 fontSize = 11.sp,
                                 color = TextSecondary
                             )
+                        }
+                    }
+                }
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = SurfaceDark),
+                        border = BorderStroke(1.dp, BorderDark)
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Text("TLS-адаптация и Root (nfqws)", fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                if (rootAvailable) "Root (su) обнаружен — можно включить внешний бинарник nfqws для TCP и UDP."
+                                else "Root запрашивается только при включении. Для обычной работы он не нужен.",
+                                fontSize = 12.sp,
+                                color = if (rootAvailable) Emerald else TextSecondary
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("Режим ядра nfqws", color = TextPrimary)
+                                Switch(
+                                    checked = settings.rootNfqwsEnabled,
+                                    enabled = true,
+                                    onCheckedChange = { en -> vm.updateSettings { it.copy(rootNfqwsEnabled = en) } }
+                                )
+                            }
+                            if (rootAvailable) {
+                                OutlinedTextField(
+                                    value = settings.nfqwsBinaryPath,
+                                    onValueChange = { p -> vm.updateSettings { it.copy(nfqwsBinaryPath = p) } },
+                                    label = { Text("Путь к nfqws") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                OutlinedTextField(
+                                    value = settings.nfqwsExtraPortsUdp,
+                                    onValueChange = { p -> vm.updateSettings { it.copy(nfqwsExtraPortsUdp = p) } },
+                                    label = { Text("UDP-порты (игры/Discord)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
                         }
                     }
                 }
@@ -326,7 +364,7 @@ fun SettingsLogScreen(vm: MainViewModel) {
                                 color = Indigo,
                                 textDecoration = TextDecoration.Underline,
                                 modifier = Modifier.clickable {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(repoUrl)))
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, repoUrl.toUri()))
                                 }
                             )
                         }
@@ -340,7 +378,7 @@ fun SettingsLogScreen(vm: MainViewModel) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Журнал мозга", fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                    FilterChip(selected = errorsOnly, onClick = { errorsOnly = !errorsOnly }, label = { Text("Ошибки и сбои") })
                     OutlinedButton(onClick = { vm.clearLogs() }) {
                         Text("Очистить")
                     }
@@ -348,7 +386,7 @@ fun SettingsLogScreen(vm: MainViewModel) {
                 Spacer(Modifier.height(8.dp))
                 val fmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    itemsIndexed(logs, key = { idx, it -> "${idx}-${it.ts}" }) { _, entry ->
+                    itemsIndexed(if (errorsOnly) logs.filter { it.level == "WARN" || it.level == "ERROR" } else logs, key = { idx, it -> "${idx}-${it.ts}" }) { _, entry ->
                         val color = when (entry.level) {
                             "ERROR" -> Rose
                             "WARN" -> Amber

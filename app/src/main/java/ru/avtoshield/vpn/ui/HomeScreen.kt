@@ -1,9 +1,12 @@
 package ru.avtoshield.vpn.ui
 
-import androidx.compose.animation.animateColorAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import ru.avtoshield.vpn.vpn.VpnState
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,13 +24,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -36,7 +36,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -77,7 +76,6 @@ fun HomeScreen(
     val running by vm.vpnRunning.collectAsState()
     val mode by vm.networkMode.collectAsState()
     val netLabel by vm.networkLabel.collectAsState()
-    val rootAvailable by vm.rootAvailable.collectAsState()
     val scanning by vm.scanning.collectAsState()
     val scanProgress by vm.scanProgress.collectAsState()
     val wlCheckStatus by vm.wlCheckStatus.collectAsState()
@@ -86,18 +84,15 @@ fun HomeScreen(
     val subs by vm.subscriptions.collectAsState()
     val settings by vm.settings.collectAsState()
 
+    val wl = mode == NetworkMode.WHITELIST
     val directCount = appStates.values.count { it.currentRoute == RouteKind.DIRECT }
     val dpiCount = appStates.values.count { it.currentRoute == RouteKind.DPI_BYPASS }
     val vpnCount = appStates.values.count { it.currentRoute == RouteKind.VPN }
 
-    val mainColor by animateColorAsState(
-        targetValue = when {
-            !running -> SurfaceVariantDark
-            mode == NetworkMode.WHITELIST -> Amber
-            else -> Emerald
-        },
-        label = "powerColor"
-    )
+    val phase by vm.brain.connection.state.collectAsStateWithLifecycle()
+    val waiting by vm.searching.collectAsStateWithLifecycle()
+    val visual = if (phase == VpnState.ONLINE && waiting) VpnState.SEARCHING else phase
+    val issue by vm.brain.storageIssue.collectAsStateWithLifecycle()
 
     Column(
         modifier = Modifier
@@ -106,142 +101,44 @@ fun HomeScreen(
             .padding(20.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Header
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("АвтоЩит", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
-                Text(
-                    if (running) "Защита активна" else "Нажми, чтобы включить",
-                    fontSize = 13.sp,
-                    color = TextSecondary,
-                    maxLines = 1
-                )
-            }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.Shield, null, tint = Emerald, modifier = Modifier.size(28.dp))
             Spacer(Modifier.width(8.dp))
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = if (mode == NetworkMode.WHITELIST) AmberSoft else EmeraldSoft,
-                border = BorderStroke(1.dp, if (mode == NetworkMode.WHITELIST) Amber else Emerald)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        if (mode == NetworkMode.WHITELIST) Icons.Rounded.WarningAmber else Icons.Rounded.CheckCircle,
-                        contentDescription = null,
-                        tint = if (mode == NetworkMode.WHITELIST) Amber else Emerald,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        if (mode == NetworkMode.WHITELIST) "Режим WL" else "Обычная сеть",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false,
-                        color = if (mode == NetworkMode.WHITELIST) Amber else Emerald
-                    )
-                }
-            }
+            Text("АвтоЩит", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+        }
+        Guardian(visual, settings.festiveHat, onToggleVpn)
+        Text(visual.title, fontSize = 25.sp, fontWeight = FontWeight.Bold,
+            color = if (phase == VpnState.ERROR) Rose else TextPrimary)
+        Text(when {
+            phase == VpnState.ERROR -> "Проверьте журнал и нажмите на круг для повтора"
+            running -> "$netLabel  ·  " + if (wl) "Белый список" else "Обычная сеть"
+            else -> "Нажмите на круг, чтобы подключиться"
+        }, color = TextSecondary, fontSize = 14.sp, textAlign = TextAlign.Center)
+        if (issue.isNotBlank()) Text(issue, color = Rose)
+        if (running) {
+            Spacer(Modifier.height(14.dp))
+            SessionStrip(vm)
         }
 
-        Spacer(Modifier.height(28.dp))
-
-        // Big Power Shield Button
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(196.dp)
-                .clip(CircleShape)
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(mainColor.copy(alpha = 0.25f), Color.Transparent)
-                    )
-                )
-        ) {
-            Surface(
-                modifier = Modifier
-                    .size(152.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onToggleVpn),
-                shape = CircleShape,
-                color = if (running) mainColor.copy(alpha = 0.16f) else SurfaceDark,
-                border = BorderStroke(2.5.dp, if (running) mainColor else BorderDark)
-            ) {
-                Column(
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Icon(
-                        if (running) Icons.Rounded.Shield else Icons.Rounded.PowerSettingsNew,
-                        contentDescription = null,
-                        tint = if (running) mainColor else TextSecondary,
-                        modifier = Modifier.size(48.dp)
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        if (running) "ВКЛЮЧЁН" else "ВКЛЮЧИТЬ",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp,
-                        color = if (running) mainColor else TextPrimary
-                    )
-                }
-            }
-        }
-
-        Spacer(Modifier.height(12.dp))
-        Text(
-            "$netLabel · Серверов: ${servers.count { it.supported }} · DPI: ${
-                when {
-                    mode == NetworkMode.WHITELIST -> "пауза (БС)"
-                    settings.rootNfqwsEnabled && rootAvailable -> "nfqws"
-                    else -> "авто"
-                }
-            }",
-            fontSize = 12.sp,
-            color = TextSecondary,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        // Onboarding banner if no subscriptions added yet
-        if (subs.isEmpty()) {
-            Spacer(Modifier.height(18.dp))
+        if (servers.none { it.supported }) {
+            Spacer(Modifier.height(14.dp))
             Card(
+                onClick = onOpenSubscriptions,
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = IndigoSoft),
-                border = BorderStroke(1.dp, Indigo)
+                colors = CardDefaults.cardColors(containerColor = IndigoSoft)
             ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = Indigo)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Добавь подписку", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextPrimary)
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "Вставь ссылку Happ/Xray JSON, base64 или одиночную ссылку.",
-                        fontSize = 13.sp,
-                        color = TextSecondary
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Button(
-                        onClick = onOpenSubscriptions,
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = Indigo)
-                    ) {
-                        Text("Добавить подписку", fontWeight = FontWeight.SemiBold)
-                    }
+                Column(Modifier.padding(16.dp)) {
+                    Text(if (subs.isEmpty()) "Добавить подписку  →" else "Проверить подписки  →",
+                        color = Indigo, fontWeight = FontWeight.SemiBold)
+                    Text(if (subs.isEmpty()) "Для маршрутов через VPN нужна ссылка или список серверов."
+                        else "Пока нет поддерживаемых серверов. Проверьте статус импорта.",
+                        color = TextPrimary, fontSize = 13.sp)
                 }
             }
         }
-
-        Spacer(Modifier.height(22.dp))
+        Spacer(Modifier.height(20.dp))
+        Text(if (running) "Маршруты приложений" else "План маршрутизации", Modifier.fillMaxWidth(), fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(10.dp))
 
         // Route summary cards
         Row(
@@ -249,7 +146,7 @@ fun HomeScreen(
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             StatCard(Modifier.weight(1f), "Напрямую", "$directCount", Emerald)
-            StatCard(Modifier.weight(1f), "TLS-тюнинг", "$dpiCount", Amber)
+            StatCard(Modifier.weight(1f), "TLS", "$dpiCount", Amber)
             StatCard(Modifier.weight(1f), "Через VPN", "$vpnCount", Indigo)
         }
 
@@ -262,10 +159,10 @@ fun HomeScreen(
             border = BorderStroke(1.dp, BorderDark)
         ) {
             Column(modifier = Modifier.padding(14.dp)) {
-                Text("Режим WL (БС)", fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                Text("Режим сети", fontWeight = FontWeight.SemiBold, color = TextPrimary)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "В «Авто» приложение само определяет режим WL, ставит TLS-адаптацию на паузу и переводит нужные приложения на рабочие WL-серверы.",
+                    "В режиме «Авто» АвтоЩит сам определяет, когда сеть пропускает только сайты из белого списка (БС).",
                     fontSize = 12.sp,
                     color = TextSecondary
                 )
@@ -306,23 +203,16 @@ fun HomeScreen(
 
         Spacer(Modifier.height(14.dp))
 
-        // Manual "Проверить все приложения" & "Не грузит" actions
-        Button(
-            onClick = { vm.scanAllApps() },
-            enabled = !scanning,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(50.dp),
-            shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = Emerald)
-        ) {
-            Icon(Icons.Rounded.NetworkCheck, contentDescription = null)
-            Spacer(Modifier.width(8.dp))
-            Text(
-                if (scanning) "Проверка..." else "Проверить все приложения",
-                fontWeight = FontWeight.Bold
-            )
+        Text("Диагностика", Modifier.fillMaxWidth(), color = TextPrimary, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(10.dp))
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(SurfaceDark)) {
+            ToolRow(if (scanning) "Идёт проверка…" else "Проверить приложения",
+                Icons.Rounded.NetworkCheck, Emerald, running && !scanning) { vm.scanAllApps() }
+            ToolRow("Определить режим сети", Icons.Rounded.Refresh, Indigo, running) { vm.checkWhitelistNow() }
+            ToolRow("Приложение не загружается", Icons.Rounded.WarningAmber, Amber, running) { vm.reportNotLoading() }
         }
+        if (!running) Text("Для проверки включите VPN", Modifier.padding(top = 8.dp), color = TextSecondary, fontSize = 12.sp)
+
 
         if (scanning) {
             Spacer(Modifier.height(8.dp))
@@ -337,31 +227,6 @@ fun HomeScreen(
             }
         }
 
-        Spacer(Modifier.height(10.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            OutlinedButton(
-                onClick = { vm.reportNotLoading() },
-                modifier = Modifier.weight(0.88f),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                border = BorderStroke(1.dp, Rose)
-            ) {
-                Text("Не грузит", color = Rose, maxLines = 1, softWrap = false, fontSize = 13.sp)
-            }
-            OutlinedButton(
-                onClick = { vm.checkWhitelistNow() },
-                modifier = Modifier.weight(1.12f),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                border = BorderStroke(1.dp, BorderDark)
-            ) {
-                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Проверить БС", color = TextPrimary, maxLines = 1, softWrap = false, fontSize = 13.sp)
-            }
-        }
         if (wlCheckStatus.isNotBlank()) {
             Spacer(Modifier.height(8.dp))
             Text(
@@ -386,5 +251,31 @@ private fun StatCard(modifier: Modifier, title: String, value: String, accent: C
             Text(value, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = accent)
             Text(title, fontSize = 12.sp, color = TextSecondary)
         }
+    }
+}
+
+@Composable
+private fun SessionStrip(vm: MainViewModel) {
+    val stats by vm.stats.collectAsStateWithLifecycle()
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+        for ((label, value) in listOf("↓ Приём" to stats.down, "↑ Отдача" to stats.up, "За сеанс" to stats.bytes)) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(label, fontSize = 12.sp, color = TextSecondary)
+                Text(value, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Emerald)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToolRow(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, tint: Color,
+                    enabled: Boolean, click: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = click)
+        .padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(36.dp).background(tint.copy(alpha = .10f), CircleShape), contentAlignment = Alignment.Center) {
+            Icon(icon, null, Modifier.size(20.dp), tint = if (enabled) tint else TextSecondary)
+        }
+        Text(label, Modifier.padding(horizontal = 12.dp).weight(1f), color = if (enabled) TextPrimary else TextSecondary, fontSize = 14.sp)
+        Icon(Icons.Rounded.ChevronRight, null, tint = TextSecondary)
     }
 }

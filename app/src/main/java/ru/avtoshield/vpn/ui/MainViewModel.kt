@@ -1,11 +1,17 @@
 package ru.avtoshield.vpn.ui
 
 import android.app.Application
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.delay
+import android.os.SystemClock
+import ru.avtoshield.vpn.model.ProbeRequest
+import ru.avtoshield.vpn.model.RouteKind
 import android.content.Intent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import ru.avtoshield.vpn.AvtoShieldApp
 import ru.avtoshield.vpn.model.AppRule
 import ru.avtoshield.vpn.model.AppSettings
@@ -26,11 +32,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val wlCheckStatus = brain.wlCheckStatus
     val appStates = brain.appStates
     val servers = brain.servers
+    val refreshing = brain.refreshing
     val subscriptions = brain.subscriptions
     val rules = brain.rules
     val settings = brain.settings
     val logs = brain.logs
     val dpiList = brain.dpiList
+
+    val searching = MutableStateFlow(false)
+    val measurements = MutableStateFlow<Map<String, Long>>(emptyMap())
+    private val changes = Dispatchers.IO.limitedParallelism(1)
+    val sharing = app.sharing.info
+
+    fun toggleShare(enabled: Boolean) = viewModelScope.launch(changes) {
+        if (enabled && vpnRunning.value) app.sharing.start(brain) else app.sharing.stop()
+    }
+
+    val stats = flow {
+        var before = app.goCore.traffic()
+        var at = SystemClock.elapsedRealtime()
+        while (true) {
+            delay(1000)
+            val now = SystemClock.elapsedRealtime()
+            val current = app.goCore.traffic()
+            fun rate(bytes: Long) = volume(bytes.coerceAtLeast(0) * 1000 / (now - at).coerceAtLeast(1)) + "/с"
+            emit(Traffic(rate(current.first - before.first), rate(current.second - before.second),
+                volume(current.first + current.second)))
+            before = current
+            at = now
+        }
+    }.flowOn(Dispatchers.IO).stateIn(viewModelScope, SharingStarted.WhileSubscribed(0, 0), Traffic())
+
+    fun measure(key: String) {
+        if (!vpnRunning.value || !searching.compareAndSet(false, true)) return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val result = if (brain.ensureServerLoaded(key)) app.goCore.probeUrl(
+                    ProbeRequest(RouteKind.VPN, serverKey = key,
+                        url = "https://connectivitycheck.gstatic.com/generate_204", timeoutMs = 5500)
+                ) else null
+                measurements.update { it + (key to (result?.takeIf { r -> r.ok }?.latencyMs ?: -1L)) }
+            } finally { searching.value = false }
+        }
+    }
 
     fun startVpn() {
         app.startForegroundService(
@@ -63,31 +107,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun probeSingleApp(pkg: String) {
+        if (!vpnRunning.value || !searching.compareAndSet(false, true)) return
         viewModelScope.launch(Dispatchers.IO) {
-            brain.probeAndOptimizeApp(pkg, force = true)
-            brain.persist()
+            try {
+                brain.probeAndOptimizeApp(pkg, force = true)
+                brain.persist()
+            } finally { searching.value = false }
         }
     }
 
-    fun setModeOverride(override: ModeOverride) = brain.setModeOverride(override)
+    fun setModeOverride(override: ModeOverride) = viewModelScope.launch(changes) { brain.setModeOverride(override) }
 
-    fun updateAppRule(rule: AppRule) = brain.updateAppRule(rule)
+    fun updateAppRule(rule: AppRule) = viewModelScope.launch(changes) { brain.updateAppRule(rule) }
 
-    fun resetAppScores(pkg: String) = brain.resetAppScores(pkg)
+    fun resetAppScores(pkg: String) = viewModelScope.launch(changes) { brain.resetAppScores(pkg) }
 
-    fun addSubscription(name: String, url: String, sendHwid: Boolean) =
-        brain.addSubscription(name, url, sendHwid)
+    suspend fun saveSubscription(name: String, input: String, fromText: Boolean, sendHwid: Boolean) =
+        withContext(Dispatchers.IO) {
+            if (fromText) brain.importRawContent(name, input)
+            else brain.addSubscription(name, input, sendHwid)
+        }
 
-    fun importRaw(name: String, content: String) = brain.importRawContent(name, content)
+    fun removeSubscription(id: String) = viewModelScope.launch(Dispatchers.IO) {
+        brain.removeSubscription(id)
+    }
 
-    fun removeSubscription(id: String) = brain.removeSubscription(id)
-
-    fun toggleSubscriptionHwid(id: String, enabled: Boolean) =
+    fun toggleSubscriptionHwid(id: String, enabled: Boolean) = viewModelScope.launch(Dispatchers.IO) {
         brain.toggleSubscriptionHwid(id, enabled)
+    }
 
     fun refreshAllSubscriptions() = brain.refreshAllSubscriptions()
 
-    fun updateSettings(transform: (AppSettings) -> AppSettings) = brain.updateSettings(transform)
+    fun updateSettings(transform: (AppSettings) -> AppSettings) = viewModelScope.launch(changes) { brain.updateSettings(transform) }
 
     fun clearLogs() = brain.clearLogs()
 
@@ -104,4 +155,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
+}
+
+data class Traffic(val down: String = "—", val up: String = "—", val bytes: String = "—")
+
+fun volume(bytes: Long): String = when {
+    bytes >= 1073741824L -> "%.1f ГБ".format(bytes / 1073741824.0)
+    bytes >= 1048576 -> "%.1f МБ".format(bytes / 1048576.0)
+    bytes >= 1024 -> "${bytes / 1024} КБ"
+    else -> "$bytes Б"
 }

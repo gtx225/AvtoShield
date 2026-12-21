@@ -30,7 +30,8 @@ class AvtoShieldTileService : TileService() {
                     val pi = PendingIntent.getActivity(this, 0, main, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
                     startActivityAndCollapse(pi)
                 } else {
-                    @Suppress("DEPRECATION")
+                    // The PendingIntent overload is only available from API 34.
+                    @Suppress("DEPRECATION", "StartActivityAndCollapseDeprecated")
                     startActivityAndCollapse(main)
                 }
             } else {
@@ -45,9 +46,7 @@ class AvtoShieldTileService : TileService() {
         val app = application as AvtoShieldApp
         val running = app.brain.vpnRunning.value
         tile.state = if (running) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
-        tile.subtitle = if (running) {
-            if (app.brain.networkMode.value.name == "WHITELIST") "Белые списки" else "Авто-режим"
-        } else "Выключен"
+        tile.subtitle = app.brain.connection.state.value.title
         tile.updateTile()
     }
 }

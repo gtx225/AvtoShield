@@ -90,13 +90,13 @@ func AvtoShieldRegisterCallbacks(
 		defer C.free(unsafe.Pointer(cPro))
 		res := C.call_select_route(cPkg, cDom, cDst, C.int(dstPort), cPro)
 		if res == nil {
-			return "DIRECT", "", "", false
+			return "BLOCK", "", "", false
 		}
 		defer C.free(unsafe.Pointer(res))
 		raw := C.GoString(res)
 		var dec protocol.RouteDecision
 		if err := json.Unmarshal([]byte(raw), &dec); err != nil {
-			return "DIRECT", "", "", false
+			return "BLOCK", "", "", false
 		}
 		return string(dec.Kind), dec.ServerKey, dec.DpiStrategy, dec.DropQuic
 	})

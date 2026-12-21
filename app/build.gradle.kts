@@ -10,10 +10,11 @@ android {
 
     defaultConfig {
         applicationId = "ru.avtoshield.vpn"
+        manifestPlaceholders["appLabel"] = "@string/app_name"
         minSdk = 29
         targetSdk = 34
-        versionCode = 2
-        versionName = "0.1.1-alpha"
+        versionCode = 3
+        versionName = "0.1.2-alpha"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -21,6 +22,12 @@ android {
     }
 
     buildTypes {
+        debug {
+            if (providers.gradleProperty("previewApp").isPresent) {
+                applicationIdSuffix = ".preview"
+                manifestPlaceholders["appLabel"] = "АвтоЩит Тест"
+            }
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(
@@ -56,6 +63,7 @@ android {
 }
 
 dependencies {
+    implementation(libs.zxing)
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.foundation)
     implementation(libs.compose.material3)

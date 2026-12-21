@@ -28,6 +28,7 @@ interface ProxyEngineBackend {
         networkId: String,
         mode: NetworkMode,
         defaultVpnKey: String,
+        splitDns: Boolean,
         hasIpv6: Boolean = false
     ): Result<Unit>
 
@@ -37,6 +38,7 @@ interface ProxyEngineBackend {
         localDns: String,
         remoteDns: String,
         defaultVpnKey: String,
+        splitDns: Boolean,
         hasIpv6: Boolean? = null
     )
 

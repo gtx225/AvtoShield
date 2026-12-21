@@ -5,10 +5,8 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
-import android.net.IpPrefix
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -19,6 +17,10 @@ import android.os.ParcelFileDescriptor
 import android.system.OsConstants
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import android.content.ComponentName
+import android.service.quicksettings.TileService
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
@@ -32,13 +34,13 @@ import ru.avtoshield.vpn.model.NetworkMode
 import ru.avtoshield.vpn.model.RouteDecision
 import ru.avtoshield.vpn.model.TelemetryEvent
 import java.net.Inet6Address
-import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.util.concurrent.ConcurrentHashMap
 
 class AvtoShieldVpnService : VpnService(), GoCoreNative.HostCallbacks {
 
     companion object {
+        private val serial = Dispatchers.IO.limitedParallelism(1)
         const val ACTION_START = "ru.avtoshield.vpn.START"
         const val ACTION_STOP = "ru.avtoshield.vpn.STOP"
         const val ACTION_NOT_LOADING = "ru.avtoshield.vpn.NOT_LOADING"
@@ -49,6 +51,7 @@ class AvtoShieldVpnService : VpnService(), GoCoreNative.HostCallbacks {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile private var destroyed = false
     private var tunInterface: ParcelFileDescriptor? = null
     private var monitorJob: Job? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -66,31 +69,44 @@ class AvtoShieldVpnService : VpnService(), GoCoreNative.HostCallbacks {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                stopVpn()
-                stopSelf()
+                scope.launch(serial) { shutdown(); stopSelf(startId) }
                 return START_NOT_STICKY
             }
             ACTION_NOT_LOADING -> {
-                app.brain.reportAppNotLoading()
-                updateNotification()
-                return START_STICKY
+                if (app.brain.vpnRunning.value) app.brain.reportAppNotLoading()
+                else stopSelf(startId)
             }
             else -> {
-                startVpn()
-                return START_STICKY
+                val notif = buildNotification("Подключение…")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                } else startForeground(NOTIF_ID, notif)
+                scope.launch(serial) {
+                    if (destroyed) return@launch
+                    if (tunInterface != null) { updateNotification(); return@launch }
+                    setState(VpnState.STARTING)
+                    try {
+                        check(!app.brain.storageUnavailable)
+                        startVpn()
+                    } catch (_: Exception) {
+                        app.brain.log("ERROR", "Подключение не удалось. Проверьте разрешение VPN и состояние сети.")
+                        shutdown(VpnState.ERROR)
+                        stopSelf(startId)
+                    }
+                }
             }
         }
+        return START_STICKY
+    }
+
+    private fun setState(value: VpnState) {
+        app.brain.connection.set(value)
+        TileService.requestListeningState(this, ComponentName(this, AvtoShieldTileService::class.java))
     }
 
     private fun startVpn() {
-        if (tunInterface != null) return
-        val notif = buildNotification("Запуск АвтоЩит...")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        } else {
-            startForeground(NOTIF_ID, notif)
-        }
-
+        val goCore = app.goCore
+        check(goCore.isAvailable)
         // Register installed packages with the Brain for UI and seed rules.
         scope.launch {
             app.refreshInstalledApps()
@@ -105,27 +121,9 @@ class AvtoShieldVpnService : VpnService(), GoCoreNative.HostCallbacks {
             .addDnsServer(TUN_DNS_V4)
             .addRoute("0.0.0.0", 0)
 
-        // Only capture IPv6 when the physical network actually has global IPv6 connectivity.
-        if (netInfo.hasGlobalIpv6) {
-            builder.addAddress("fd00:111::1", 126)
-            builder.addRoute("::", 0)
-        }
-
-        // Exclude LAN & Tailscale subnets at the OS routing table level on Android 13+
-        // so LAN ICMP ping and Tailscale run natively without entering tun0.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            listOf(
-                "10.0.0.0" to 8,
-                "172.16.0.0" to 12,
-                "192.168.0.0" to 16,
-                "100.64.0.0" to 10
-            ).forEach { (ip, prefix) ->
-                try {
-                    builder.excludeRoute(IpPrefix(InetAddress.getByName(ip), prefix))
-                } catch (_: Exception) {
-                }
-            }
-        }
+        // Keep both address families inside the policy engine across Wi-Fi/cellular handoffs.
+        builder.addAddress("fd00:111::1", 126)
+        builder.addRoute("::", 0)
 
         // Exclude ourselves so outbound Xray/DPI/probe sockets never loop back into TUN.
         try {
@@ -133,78 +131,55 @@ class AvtoShieldVpnService : VpnService(), GoCoreNative.HostCallbacks {
         } catch (_: Exception) {
         }
 
-        tunInterface = try {
-            builder.establish()
-        } catch (e: Exception) {
-            app.brain.log("ERROR", "Не удалось создать TUN: ${e.message}")
-            stopSelf()
-            return
-        }
-
-        val pfd = tunInterface ?: return
-        val goCore = app.goCore
+        val pfd = checkNotNull(builder.establish())
+        tunInterface = pfd
         goCore.registerCallbacks(this)
-
-        scope.launch {
-            if (!goCore.isAvailable) {
-                app.brain.log("ERROR", "Нативная библиотека libavtoshield.so не загружена")
-                return@launch
-            }
-            val startRes = goCore.startEngine()
-            if (startRes.isFailure) {
-                app.brain.log("ERROR", "Ошибка запуска Xray: ${startRes.exceptionOrNull()?.message}")
-                stopVpn()
-                return@launch
-            }
-            app.brain.onNetworkChanged(netInfo.id, netInfo.label, netInfo.dns, netInfo.hasGlobalIpv6)
-            val cfg = app.brain.settings.value
-            val tunRes = goCore.startTun(
-                tunFd = pfd.fd,
-                mtu = 1500,
-                localDns = netInfo.dns ?: cfg.localDns,
-                remoteDns = cfg.remoteDns,
-                networkId = netInfo.id,
-                mode = app.brain.networkMode.value,
-                defaultVpnKey = app.brain.getDefaultVpnKey(),
-                hasIpv6 = netInfo.hasGlobalIpv6
-            )
-            if (tunRes.isFailure) {
-                app.brain.log("ERROR", "Ошибка запуска TUN-стека: ${tunRes.exceptionOrNull()?.message}")
-                stopVpn()
-                return@launch
-            }
-            app.brain.setVpnRunning(true)
-            app.brain.log("INFO", "АвтоЩит запущен (ядро Xray + gVisor + per-app DPI)")
-            updateNotification()
-            registerNetworkWatcher()
-            startBackgroundMonitor()
-        }
+        goCore.startEngine().getOrThrow()
+        app.brain.onNetworkChanged(netInfo.id, netInfo.label, netInfo.dns, netInfo.hasGlobalIpv6)
+        val cfg = app.brain.settings.value
+        goCore.startTun(
+            tunFd = pfd.fd, mtu = 1500, localDns = netInfo.dns ?: cfg.localDns,
+            remoteDns = cfg.remoteDns, networkId = netInfo.id, mode = app.brain.networkMode.value,
+            defaultVpnKey = app.brain.prepareDefaultServer(), splitDns = cfg.splitDnsEnabled,
+            hasIpv6 = netInfo.hasGlobalIpv6
+        ).getOrThrow()
+        if (destroyed) return
+        app.brain.setVpnRunning(true)
+        setState(if (netInfo.id == "net:unknown") VpnState.RECOVERING else VpnState.ONLINE)
+        app.brain.log("INFO", "VPN включён")
+        updateNotification()
+        registerNetworkWatcher()
+        startBackgroundMonitor()
     }
 
-    private fun stopVpn() {
+    private fun shutdown(end: VpnState = VpnState.OFF) {
         monitorJob?.cancel()
         monitorJob = null
         unregisterNetworkWatcher()
         app.brain.setVpnRunning(false)
+        app.sharing.stop()
         app.goCore.stopTun()
         app.goCore.stopEngine()
-        try {
-            tunInterface?.close()
-        } catch (_: Exception) {
-        }
+        app.goCore.detach(this)
+        runCatching { tunInterface?.close() }
         tunInterface = null
+        uidPkgCache.clear()
         app.brain.persist()
         stopForeground(STOP_FOREGROUND_REMOVE)
+        setState(end)
     }
 
     override fun onDestroy() {
-        stopVpn()
+        destroyed = true
+        scope.launch(serial) {
+            if (tunInterface != null) shutdown()
+            scope.cancel()
+        }
         super.onDestroy()
     }
 
     override fun onRevoke() {
-        stopVpn()
-        super.onRevoke()
+        stopSelf()
     }
 
     // ---- GoCoreNative.HostCallbacks ----
@@ -251,26 +226,16 @@ class AvtoShieldVpnService : VpnService(), GoCoreNative.HostCallbacks {
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .build()
         val cb = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
-                refreshActiveNetwork()
-            }
-
-            override fun onLost(network: Network) {
-                // On Wi-Fi -> LTE handoff, cellular is already connected so onAvailable(lte) won't fire.
-                // Re-inspect excluding the lost network so localDns & networkId switch immediately.
-                val info = refreshActiveNetwork(excludeNetwork = network)
-                if (info.id == "net:unknown") {
-                    app.brain.log("WARN", "Активная физическая сеть потеряна")
+            private fun changed(lost: Network? = null) {
+                val callback = this
+                scope.launch(serial) {
+                    if (networkCallback === callback && !destroyed) refreshActiveNetwork(lost)
                 }
             }
-
-            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                refreshActiveNetwork()
-            }
-
-            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-                refreshActiveNetwork()
-            }
+            override fun onAvailable(network: Network) = changed()
+            override fun onLost(network: Network) = changed(network)
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) = changed()
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = changed()
         }
         networkCallback = cb
         try {
@@ -292,27 +257,39 @@ class AvtoShieldVpnService : VpnService(), GoCoreNative.HostCallbacks {
     private fun startBackgroundMonitor() {
         monitorJob?.cancel()
         monitorJob = scope.launch {
-            // Initial whitelist check shortly after start.
-            delay(1500)
-            app.brain.detectWhitelistMode()
-            updateNotification()
-
-            var tick = 0
+            var stable = 0
+            var last = app.brain.networkId.value
+            var refreshAt = android.os.SystemClock.elapsedRealtime() + 30_000L
+            launch {
+                app.sharing.info.collectLatest { info ->
+                    if (info.address.isNotEmpty()) while (isActive) {
+                        delay(3_000)
+                        app.sharing.verify()
+                    }
+                }
+            }
             while (isActive) {
-                delay(45_000)
-                tick++
+                delay(nextCheckMs(stable))
+                val current = app.brain.networkId.value
+                if (current == "net:unknown") {
+                    scope.launch(serial) { if (tunInterface != null) refreshActiveNetwork() }
+                    stable = 0
+                    continue
+                }
+                val mode = app.brain.networkMode.value
                 app.brain.detectWhitelistMode()
+                if (!isActive) break
+                stable = if (current == last && mode == app.brain.networkMode.value) (stable + 1).coerceAtMost(3) else 0
+                last = current
                 updateNotification()
-                // Refresh stale subscriptions every ~30 min check cycle.
-                if (tick % 40 == 0) {
-                    app.brain.subscriptions.value
-                        .filter { it.enabled && it.url.isNotBlank() }
-                        .forEach { sub ->
-                            val ageMs = System.currentTimeMillis() - sub.lastUpdatedMs
-                            if (ageMs >= sub.autoUpdateHours * 3600_000L) {
-                                app.brain.refreshSubscription(sub.id)
-                            }
-                        }
+                if (android.os.SystemClock.elapsedRealtime() >= refreshAt) {
+                    refreshAt = android.os.SystemClock.elapsedRealtime() + 30 * 60_000L
+                    for (sub in app.brain.subscriptions.value) {
+                        if (!isActive) break
+                        if (sub.enabled && sub.url.isNotBlank() &&
+                            System.currentTimeMillis() - sub.lastUpdatedMs >= sub.autoUpdateHours * 3600_000L
+                        ) app.brain.refreshSubscription(sub.id)
+                    }
                 }
             }
         }
@@ -322,6 +299,17 @@ class AvtoShieldVpnService : VpnService(), GoCoreNative.HostCallbacks {
 
     private fun refreshActiveNetwork(excludeNetwork: Network? = null): NetInfo {
         val info = inspectActiveNetwork(excludeNetwork)
+        val changed = app.brain.networkId.value != info.id
+        if (changed) {
+            setState(VpnState.RECOVERING)
+            if (info.id != "net:unknown") scope.launch(serial) {
+                delay(1200)
+                if (tunInterface != null && app.brain.networkId.value == info.id) {
+                    setState(VpnState.ONLINE)
+                    updateNotification()
+                }
+            }
+        }
         app.brain.onNetworkChanged(info.id, info.label, info.dns, info.hasGlobalIpv6)
         updateNotification()
         return info
@@ -339,7 +327,8 @@ class AvtoShieldVpnService : VpnService(), GoCoreNative.HostCallbacks {
             if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
             if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
             val lp = cm.getLinkProperties(n)
-            val dns = lp?.dnsServers?.firstOrNull { !it.isLoopbackAddress && it.hostAddress?.contains(':') == false }?.hostAddress
+            val suitable = lp?.dnsServers.orEmpty().filterNot { it.isLoopbackAddress || it.isLinkLocalAddress }
+            val dns = (suitable.firstOrNull { it !is Inet6Address } ?: suitable.firstOrNull())?.hostAddress
             val hasGlobalIpv6 = lp?.linkAddresses?.any { la ->
                 val a = la.address
                 a is Inet6Address && !a.isLinkLocalAddress && !a.isLoopbackAddress && !a.isSiteLocalAddress
@@ -379,11 +368,12 @@ class AvtoShieldVpnService : VpnService(), GoCoreNative.HostCallbacks {
     }
 
     private fun updateNotification() {
+        if (!app.brain.vpnRunning.value) return
         val mode = app.brain.networkMode.value
-        val modeText = if (mode == NetworkMode.WHITELIST) "Белые списки (DPI пауза)" else "Обычная сеть (DPI активен)"
+        val modeText = if (mode == NetworkMode.WHITELIST) "Белый список" else "Обычный режим"
         val netLabel = app.brain.networkLabel.value
         val nm = getSystemService(NotificationManager::class.java)
-        nm.notify(NOTIF_ID, buildNotification("$netLabel · $modeText"))
+        nm.notify(NOTIF_ID, buildNotification("${app.brain.connection.state.value.title} · $netLabel · $modeText"))
     }
 
     private fun buildNotification(text: String): Notification {

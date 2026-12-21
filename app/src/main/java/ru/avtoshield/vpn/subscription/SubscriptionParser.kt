@@ -40,6 +40,14 @@ object SubscriptionParser {
     )
 
     fun parse(rawContent: String, subscriptionId: String): ParseOutcome {
+        return try {
+            parseContent(rawContent, subscriptionId)
+        } catch (_: IllegalArgumentException) {
+            ParseOutcome(emptyList(), "Некорректный формат подписки")
+        }
+    }
+
+    private fun parseContent(rawContent: String, subscriptionId: String): ParseOutcome {
         val trimmed = rawContent.trim()
         if (trimmed.isEmpty()) return ParseOutcome(emptyList(), "Пустой ответ подписки")
 
@@ -76,7 +84,7 @@ object SubscriptionParser {
         val root = try {
             json.parseToJsonElement(raw).jsonArray
         } catch (e: Exception) {
-            return ParseOutcome(emptyList(), "Некорректный JSON: ${e.message}")
+            return ParseOutcome(emptyList(), "Некорректный JSON")
         }
 
         val seen = linkedMapOf<String, ServerEntry>()

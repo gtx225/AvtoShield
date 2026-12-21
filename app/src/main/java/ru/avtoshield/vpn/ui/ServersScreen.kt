@@ -50,6 +50,11 @@ import ru.avtoshield.vpn.ui.theme.TextSecondary
 
 @Composable
 fun ServersScreen(vm: MainViewModel) {
+    var query by remember { mutableStateOf("") }
+    val subs by vm.subscriptions.collectAsState()
+    val refreshing by vm.searching.collectAsState()
+    val online by vm.vpnRunning.collectAsState()
+    val results by vm.measurements.collectAsState()
     val servers by vm.servers.collectAsState()
     val dpiList by vm.dpiList.collectAsState()
     var subTab by remember { mutableIntStateOf(0) }
@@ -92,9 +97,29 @@ fun ServersScreen(vm: MainViewModel) {
             }
             Spacer(Modifier.height(8.dp))
 
-            val list = servers.filter { tagFilter == null || tagFilter in it.tags }
+            OutlinedTextField(
+                query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
+                placeholder = { Text("Найти сервер или адрес") }
+            )
+            Spacer(Modifier.height(8.dp))
+            val list = remember(servers, tagFilter, query) {
+                servers.filter { (tagFilter == null || tagFilter in it.tags) &&
+                    (it.label.contains(query, true) || it.address.contains(query, true)) }
+            }
+            if (list.isEmpty()) {
+                Text(
+                    if (servers.isEmpty()) "Добавьте подписку в настройках или импортируйте список серверов."
+                    else "Ничего не найдено. Измените запрос или фильтр.",
+                    color = TextSecondary, modifier = Modifier.padding(vertical = 16.dp)
+                )
+            }
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(list, key = { it.key }) { s ->
+                list.groupBy { it.subscriptionId }.forEach { (id, entries) ->
+                    item(key = "group-$id") {
+                        Text((subs.find { it.id == id }?.name ?: "Серверы") + "  ·  ${entries.size}",
+                            color = TextSecondary, fontWeight = FontWeight.SemiBold)
+                    }
+                items(entries, key = { it.key }) { s ->
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         colors = CardDefaults.cardColors(containerColor = SurfaceDark),
@@ -120,6 +145,17 @@ fun ServersScreen(vm: MainViewModel) {
                                 fontSize = 11.sp,
                                 color = TextSecondary
                             )
+                            if (s.supported) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    val ms = results[s.key]
+                                    Text(when {
+                                        ms == null -> if (online) "Нет замера" else "Для проверки включите VPN"
+                                        ms < 0 -> "Нет ответа"
+                                        else -> "$ms мс"
+                                    }, Modifier.weight(1f), color = if (ms == null) TextSecondary else if (ms < 0) Rose else Emerald, fontSize = 12.sp)
+                                    androidx.compose.material3.TextButton({ vm.measure(s.key) }, enabled = online && !refreshing) { Text("Проверить") }
+                                }
+                            }
                             if (s.tags.isNotEmpty()) {
                                 Spacer(Modifier.height(6.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -140,6 +176,7 @@ fun ServersScreen(vm: MainViewModel) {
                         }
                     }
                 }
+            }
             }
         } else {
             // Per-domain DPI strategy auto-tuner
