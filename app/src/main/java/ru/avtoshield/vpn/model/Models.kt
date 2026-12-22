@@ -39,7 +39,8 @@ enum class ServerTag {
     GEMINI,
     YOUTUBE,
     AUTO,
-    GAMING
+    GAMING,
+    BRIDGE
 }
 
 @Serializable
@@ -81,7 +82,11 @@ data class SubscriptionConfig(
     val downloadBytes: Long = 0L,
     val totalBytes: Long = 0L,
     val expireEpochSec: Long = 0L
-)
+) {
+    /** The paid period or the traffic is over. The subscription stays and comes back by itself after renewal. */
+    fun ended(nowMs: Long = System.currentTimeMillis()): Boolean =
+        (expireEpochSec > 0 && nowMs / 1000 > expireEpochSec) || (totalBytes > 0 && uploadBytes + downloadBytes >= totalBytes)
+}
 
 @Serializable
 data class ScoreRecord(
@@ -154,7 +159,9 @@ data class RouteDecision(
     val kind: RouteKind,
     val serverKey: String = "",
     val dpiStrategy: String = "",
-    val dropQuic: Boolean = false
+    val dropQuic: Boolean = false,
+    /** Chosen by the user: the core must not replace this server on its own. */
+    val pinned: Boolean = false
 )
 
 @Serializable
@@ -174,9 +181,11 @@ data class ProbeResult(
     val ok: Boolean = false,
     val statusCode: Int = 0,
     val latencyMs: Long = 0L,
+    val rttMs: Long = 0L,
     val finalUrl: String = "",
     val bodySnippet: String = "",
     val regionBlocked: Boolean = false,
+    val userInfo: String = "",
     val error: String = ""
 )
 
@@ -239,5 +248,7 @@ data class PersistedState(
     val rules: Map<String, AppRule> = emptyMap(),
     val scores: Map<String, Map<String, ScoreRecord>> = emptyMap(),
     val dpiStrategies: Map<String, DpiStrategyRecord> = emptyMap(),
-    val settings: AppSettings = AppSettings()
+    val settings: AppSettings = AppSettings(),
+    /** Servers that worked last time, by network. */
+    val lastGood: Map<String, List<String>> = emptyMap()
 )

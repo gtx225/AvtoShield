@@ -187,6 +187,8 @@ func (rt *Runtime) Handle(rawCmd []byte) []byte {
 			RemoteDNS     string               `json:"remoteDns"`
 			DefaultVpnKey string               `json:"defaultVpnKey"`
 			HasIPv6       *bool                `json:"hasIpv6"`
+			Standby       []string             `json:"standby"`
+			Dropped       []string             `json:"dropped"`
 		}
 		if err := json.Unmarshal(cmd.Payload, &p); err != nil {
 			return marshalErr(err)
@@ -198,9 +200,33 @@ func (rt *Runtime) Handle(rawCmd []byte) []byte {
 		st := rt.tunStack
 		rt.mu.Unlock()
 		if st != nil {
-			st.UpdateConfig(p.Mode, p.NetworkID, p.LocalDNS, p.RemoteDNS, p.DefaultVpnKey, p.HasIPv6, p.SplitDNS)
+			st.UpdateConfig(p.Mode, p.NetworkID, p.LocalDNS, p.RemoteDNS, p.DefaultVpnKey, p.HasIPv6, p.SplitDNS, p.Standby, p.Dropped)
 		}
 		return marshalOK(map[string]any{"updated": true})
+
+	case "open_ports":
+		var p struct {
+			Hosts     []string `json:"hosts"`
+			Ports     []int    `json:"ports"`
+			TimeoutMs int      `json:"timeoutMs"`
+		}
+		if err := json.Unmarshal(cmd.Payload, &p); err != nil || len(p.Hosts) != len(p.Ports) {
+			return marshalErr(fmt.Errorf("invalid addresses"))
+		}
+		return marshalOK(probe.OpenPorts(p.Hosts, p.Ports, time.Duration(p.TimeoutMs)*time.Millisecond))
+
+	case "last_answer":
+		var p struct {
+			Key string `json:"key"`
+		}
+		_ = json.Unmarshal(cmd.Payload, &p)
+		rt.mu.Lock()
+		st := rt.tunStack
+		rt.mu.Unlock()
+		if st == nil {
+			return marshalOK(-1)
+		}
+		return marshalOK(st.LastAnswerMs(p.Key))
 
 	case "guest_stats":
 		rt.mu.Lock()

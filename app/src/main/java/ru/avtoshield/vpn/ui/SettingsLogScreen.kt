@@ -126,6 +126,13 @@ fun SettingsLogScreen(vm: MainViewModel) {
                         border = BorderStroke(1.dp, BorderDark)
                     ) {
                         Column(modifier = Modifier.padding(14.dp)) {
+                            Button(onClick = {
+                                val clip = context.getSystemService(android.content.ClipboardManager::class.java).primaryClip
+                                vm.offer(clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty())
+                            }, modifier = Modifier.fillMaxWidth()) { Text("Вставить из буфера") }
+                            Text("Скопируйте в Telegram сообщение со ссылкой или сервером, остальное АвтоЩит определит сам.",
+                                fontSize = 12.sp, color = TextSecondary)
+                            Spacer(Modifier.height(8.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 listOf("По ссылке", "Из текста").forEachIndexed { index, label ->
                                     FilterChip(
@@ -229,7 +236,7 @@ fun SettingsLogScreen(vm: MainViewModel) {
                                         Text("Трафик: ${"%.1f".format(gb)} ГБ", fontSize = 11.sp, color = TextSecondary)
                                     }
                                     if (s.lastError.isNotBlank()) {
-                                        Text("Ошибка: ${s.lastError}", fontSize = 11.sp, color = Rose)
+                                        Text(s.lastError, fontSize = 12.sp, color = Rose)
                                     }
                                 }
                                 if (s.url.isNotBlank()) Switch(enabled = s.id !in refreshing, checked = s.sendHwid, onCheckedChange = { vm.toggleSubscriptionHwid(s.id, it) })

@@ -12,6 +12,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import ru.avtoshield.vpn.AvtoShieldApp
 import ru.avtoshield.vpn.model.AppRule
 import ru.avtoshield.vpn.model.AppSettings
@@ -30,6 +31,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val scanning = brain.scanning
     val scanProgress = brain.scanProgress
     val wlCheckStatus = brain.wlCheckStatus
+    val huntStatus = brain.huntStatus
     val appStates = brain.appStates
     val servers = brain.servers
     val refreshing = brain.refreshing
@@ -71,7 +73,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     ProbeRequest(RouteKind.VPN, serverKey = key,
                         url = "https://connectivitycheck.gstatic.com/generate_204", timeoutMs = 5500)
                 ) else null
-                measurements.update { it + (key to (result?.takeIf { r -> r.ok }?.latencyMs ?: -1L)) }
+                measurements.update { it + (key to (result?.takeIf { r -> r.ok }?.let { r -> r.rttMs.takeIf { it > 0 } ?: r.latencyMs } ?: -1L)) }
             } finally { searching.value = false }
         }
     }
@@ -121,6 +123,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateAppRule(rule: AppRule) = viewModelScope.launch(changes) { brain.updateAppRule(rule) }
 
     fun resetAppScores(pkg: String) = viewModelScope.launch(changes) { brain.resetAppScores(pkg) }
+
+    /** Text shared by another application or taken from the clipboard. Nothing is added without a confirmation. */
+    val offered = MutableStateFlow<ru.avtoshield.vpn.subscription.SharedText?>(null)
+    fun offer(text: String) { offered.value = ru.avtoshield.vpn.subscription.SharedText.find(text.take(2_000_000)) }
+
+    suspend fun acceptOffer(found: ru.avtoshield.vpn.subscription.SharedText, name: String): String = withContext(Dispatchers.IO) {
+        if (found.serverCount > 0) {
+            if (brain.importRawContent(name.ifBlank { "Мои серверы" }, found.servers)) "" else "Эти серверы не удалось прочитать"
+        } else if (found.subscriptions.count { brain.addSubscription(name, it, true) } > 0) "" else "Эта подписка уже добавлена"
+    }
 
     suspend fun saveSubscription(name: String, input: String, fromText: Boolean, sendHwid: Boolean) =
         withContext(Dispatchers.IO) {
