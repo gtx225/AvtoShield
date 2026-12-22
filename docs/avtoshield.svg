@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="216" viewBox="0 0 1040 216" role="img" aria-labelledby="name">
+<title id="name">АвтоЩит — маршруты для приложений Android</title>
+<defs>
+ <linearGradient id="bg"><stop stop-color="#0b2327"/><stop offset="1" stop-color="#10121f"/></linearGradient>
+ <linearGradient id="ring" x2="0.8" y2="1"><stop stop-color="#adffef"/><stop offset="1" stop-color="#2bddbb"/></linearGradient>
+ <radialGradient id="glow"><stop stop-color="#48ffda" stop-opacity=".24"/><stop offset="1" stop-color="#48ffda" stop-opacity="0"/></radialGradient>
+</defs>
+<rect width="1040" height="216" rx="26" fill="url(#bg)"/>
+<circle cx="119" cy="108" r="115" fill="url(#glow)"/>
+<circle cx="119" cy="108" r="68" stroke="url(#ring)" stroke-width="7" fill="#0c1e24"/>
+<g fill="#91ffe7"><rect x="94" y="89" width="14" height="35" rx="7"/><rect x="133" y="89" width="14" height="35" rx="7"/></g>
+<g font-family="DejaVu Sans, sans-serif"><text x="231" y="109" font-weight="700" font-size="68" fill="#f2fffc">АвтоЩит</text><text x="234" y="152" font-size="23" fill="#accec8">Маршруты для приложений Android</text></g>
+<g fill="none" stroke-width="4" stroke-linecap="round">
+<path d="M732 108H788C847 108 826 49 887 49H984" stroke="#52e8c8"/>
+<path d="M788 108H984" stroke="#8f9cf5"/>
+<path d="M788 108C847 108 826 167 887 167H939" stroke="#577380" stroke-dasharray="6 10"/>
+</g>
+<circle cx="732" cy="108" r="10" fill="#f3ffff"/><circle cx="984" cy="49" r="9" fill="#52e8c8"/><circle cx="984" cy="108" r="9" fill="#8f9cf5"/><path d="M950 155V179" stroke="#ff8892" stroke-width="5" stroke-linecap="round"/>
+</svg>
