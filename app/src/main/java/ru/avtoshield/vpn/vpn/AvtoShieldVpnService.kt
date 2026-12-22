@@ -133,11 +133,10 @@ class AvtoShieldVpnService : VpnService(), GoCoreNative.HostCallbacks {
             defaultVpnKey = app.brain.prepareDefaultServer(), splitDns = cfg.splitDnsEnabled,
             hasIpv6 = netInfo.hasGlobalIpv6
         ).getOrThrow()
-        root?.start()
         if (destroyed) return
         app.brain.setVpnRunning(true)
         setState(if (netInfo.id == "net:unknown") VpnState.RECOVERING else VpnState.ONLINE)
-        app.brain.log("INFO", if (root != null) "VPN включён, прозрачный режим" else "VPN включён")
+        app.brain.log("INFO", "VPN включён")
         updateNotification()
         registerNetworkWatcher()
         startBackgroundMonitor()
