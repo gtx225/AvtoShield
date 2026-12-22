@@ -8,6 +8,12 @@ import ru.avtoshield.vpn.model.ServerEntry
 import ru.avtoshield.vpn.subscription.SubscriptionCatalog
 
 class ExperimentalTest {
+    @Test fun connectionStatusRequiresProof() {
+        val online = ru.avtoshield.vpn.vpn.VpnState.ONLINE
+        assertEquals("Сервер не проверен", online.title(true, false))
+        assertEquals("Включён без серверов", online.title(false, false))
+        assertEquals("VPN включён", online.title(true, true))
+    }
     private fun server(key: String) = ServerEntry(key, key, "vless", outboundJson = "{}",
         subscriptionId = "active", address = "$key.example", port = 443)
 

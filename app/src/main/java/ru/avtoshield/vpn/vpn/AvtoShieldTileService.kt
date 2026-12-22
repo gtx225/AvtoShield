@@ -45,7 +45,7 @@ class AvtoShieldTileService : TileService() {
         val app = application as AvtoShieldApp
         val running = app.brain.vpnRunning.value
         tile.state = if (running) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
-        tile.subtitle = app.brain.connection.state.value.title(app.brain.hasServers)
+        tile.subtitle = app.brain.connection.state.value.title(app.brain.hasServers, app.brain.routeVerified.value)
         tile.updateTile()
     }
 }

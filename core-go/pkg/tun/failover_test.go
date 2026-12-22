@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"avtoshield-core/pkg/protocol"
+	"golang.org/x/sys/unix"
 )
 
 // fakeEngine imitates the real one: Dial succeeds at once, whether or not the server is alive.
@@ -333,5 +334,38 @@ func TestDNSConfigIsolation(t *testing.T) {
 		if usableDNSResponse(resp) != (code == 0 || code == 3) {
 			t.Errorf("rcode %d", code)
 		}
+	}
+}
+
+func TestFullTunnelDoesNotHangShutdown(t *testing.T) {
+	fds := make([]int, 2)
+	if err := unix.Pipe2(fds, unix.O_NONBLOCK); err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(fds[0])
+	defer unix.Close(fds[1])
+	packet := make([]byte, 1024)
+	for {
+		_, err := unix.Write(fds[1], packet)
+		if err == unix.EAGAIN {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan int, 1)
+	go func() { done <- writePacket(ctx, fds[1], [][]byte{packet}) }()
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	select {
+	case n := <-done:
+		if n != 0 {
+			t.Fatal("unexpected write")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("writer failed to stop")
 	}
 }

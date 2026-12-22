@@ -111,7 +111,7 @@ fun HomeScreen(
         }
         Guardian(visual, settings.festiveHat, onToggleVpn)
         val hasServers = servers.any { it.supported }
-        val title = if (visual == VpnState.ONLINE && hasServers && !verified) "Сервер не проверен" else visual.title(hasServers)
+        val title = visual.title(hasServers, verified)
         Text(title, fontSize = 25.sp, fontWeight = FontWeight.Bold,
             color = if (phase == VpnState.ERROR) Rose else TextPrimary)
         Text(when {

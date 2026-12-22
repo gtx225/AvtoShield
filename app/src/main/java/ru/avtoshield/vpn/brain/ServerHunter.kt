@@ -41,7 +41,7 @@ internal class ServerHunter(
                 if (!stillValid()) return@coroutineScope found
                 for ((s, ms) in results) if (ms == null) health.fail(s.key) else health.ok(s.key, ms.openMs, ms.pingMs)
                 val good = results.filter { it.second != null }
-                if (good.isNotEmpty() && found == 0) onFirst(health.live(good.map { it.first }).first())
+                if (good.isNotEmpty() && found == 0) health.live(good.map { it.first }).firstOrNull()?.let(onFirst)
                 found += good.size
                 if (found >= enough) return@coroutineScope found
             }

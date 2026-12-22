@@ -42,7 +42,7 @@ class ShieldWidget : AppWidgetProvider() {
 /** What a widget shows. Equal snapshots are never drawn twice. */
 data class WidgetData(
     val state: VpnState = VpnState.OFF, val server: String = "", val sinceMs: Long = 0L, val latencyMs: Long = 0L,
-    val hasServers: Boolean = true, val whitelist: Boolean = false, val network: String = "", val down: String = "0 Б/с", val up: String = "0 Б/с", val total: String = "0 Б"
+    val hasServers: Boolean = true, val whitelist: Boolean = false, val network: String = "", val down: String = "0 Б/с", val up: String = "0 Б/с", val total: String = "0 Б", val verified: Boolean = false
 ) {
     fun value(info: WidgetInfo) = when (info) {
         WidgetInfo.TIME -> ""
@@ -76,7 +76,7 @@ object WidgetUpdater {
         scope.launch {
             val brain = app.brain
             combine(brain.connection.state, brain.activeServer, brain.networkMode, brain.networkLabel,
-                merge(changed, brain.servers.map { brain.hasServers }.distinctUntilChanged())) { state, _, _, _, _ -> state }
+                merge(changed, brain.routeVerified, brain.servers.map { brain.hasServers }.distinctUntilChanged())) { state, _, _, _, _ -> state }
                 .debounce(150)
                 .collectLatest { state ->
                     val ids = ids(app)
@@ -122,7 +122,7 @@ object WidgetUpdater {
         val server = brain.activeServer.value
         val bytes = if (state.active) app.goCore.traffic().let { it.first + it.second } else 0L
         return WidgetData(state, server?.label.orEmpty().trim(), brain.connection.sinceMs, server?.let { brain.latencyOf(it) } ?: 0L,
-            brain.hasServers, brain.networkMode.value == NetworkMode.WHITELIST, brain.networkLabel.value, total = volume(bytes))
+            brain.hasServers, brain.networkMode.value == NetworkMode.WHITELIST, brain.networkLabel.value, total = volume(bytes), verified = brain.routeVerified.value)
     }
 
     private fun draw(context: Context, ids: IntArray, data: WidgetData) {
@@ -180,7 +180,7 @@ object WidgetUpdater {
         val place = if (on) name.place else ""
         v.setTextViewText(R.id.w_place, place)
         v.setViewVisibility(R.id.w_place, if (place.isBlank()) View.GONE else View.VISIBLE)
-        v.setTextViewText(R.id.w_state, data.state.title(data.hasServers))
+        v.setTextViewText(R.id.w_state, data.state.title(data.hasServers, data.verified))
         // Where there is a single line for both, the clock itself says that the VPN is on.
         v.setViewVisibility(R.id.w_state, if (shape.narrow && time && !busy && data.hasServers) View.GONE else View.VISIBLE)
         v.setTextColor(R.id.w_state, if (on || busy || data.state == VpnState.ERROR) accent else 0xFFA6BAC4.toInt())

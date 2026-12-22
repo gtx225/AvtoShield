@@ -284,7 +284,7 @@ func (st *Stack) writeLoop() {
 		if pkt == nil {
 			return
 		}
-		n := writePacket(st.tunRaw, pkt.AsSlices())
+		n := writePacket(st.ctx, st.tunRaw, pkt.AsSlices())
 		st.received.Add(uint64(n))
 		pkt.DecRef()
 	}
@@ -949,8 +949,8 @@ func (st *Stack) isQUICRefused(id stack.TransportEndpointID) bool {
 }
 
 // writePacket sends one packet to the TUN without joining its parts first.
-func writePacket(fd int, parts [][]byte) int {
-	for {
+func writePacket(ctx context.Context, fd int, parts [][]byte) int {
+	for ctx.Err() == nil {
 		n, err := unix.Writev(fd, parts)
 		switch err {
 		case nil:
@@ -962,6 +962,7 @@ func writePacket(fd int, parts [][]byte) int {
 			return 0
 		}
 	}
+	return 0
 }
 
 func buildEmptyDNSResponse(query []byte) []byte {

@@ -9,7 +9,12 @@ enum class VpnState(val title: String, val active: Boolean = false) {
     STOPPING("Отключение…"), ERROR("Ошибка подключения");
 
     /** Without a single server nothing goes through a VPN, and the app must not say that it does. */
-    fun title(hasServers: Boolean) = if (this == ONLINE && !hasServers) "Включён без серверов" else title
+    fun title(hasServers: Boolean, verified: Boolean = true) = when {
+        this != ONLINE -> title
+        !hasServers -> "Включён без серверов"
+        !verified -> "Сервер не проверен"
+        else -> title
+    }
 }
 
 class ConnectionState {

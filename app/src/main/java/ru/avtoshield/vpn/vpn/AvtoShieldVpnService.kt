@@ -278,6 +278,14 @@ class AvtoShieldVpnService : VpnService(), GoCoreNative.HostCallbacks {
     private fun startBackgroundMonitor() {
         monitorJob?.cancel()
         monitorJob = scope.launch {
+            launch {
+                kotlinx.coroutines.flow.combine(app.brain.routeVerified, app.brain.servers) { valid, servers ->
+                    valid to servers.any { it.supported }
+                }.collectLatest {
+                    updateNotification()
+                    TileService.requestListeningState(this@AvtoShieldVpnService, ComponentName(this@AvtoShieldVpnService, AvtoShieldTileService::class.java))
+                }
+            }
             // Keeps a working server ready while the phone is in use. With the screen off only failures of real
             // traffic are watched (BrainController.noteVpnOutcome), nothing is sent on our own.
             val power = getSystemService(android.os.PowerManager::class.java)
@@ -412,7 +420,7 @@ class AvtoShieldVpnService : VpnService(), GoCoreNative.HostCallbacks {
         val mode = app.brain.networkMode.value
         val modeText = if (mode == NetworkMode.WHITELIST) "Белый список" else "Обычный режим"
         val netLabel = app.brain.networkLabel.value
-        val text = "${app.brain.connection.state.value.title(app.brain.hasServers)} · $netLabel · $modeText"
+        val text = "${app.brain.connection.state.value.title(app.brain.hasServers, app.brain.routeVerified.value)} · $netLabel · $modeText"
         if (text == shownText) return // the system reports signal changes all the time
         shownText = text
         getSystemService(NotificationManager::class.java).notify(NOTIF_ID, buildNotification(text))

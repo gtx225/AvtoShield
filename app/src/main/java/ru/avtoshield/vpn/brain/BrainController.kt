@@ -612,7 +612,7 @@ class BrainController(
             val hunter = hunter()
             val found = hunter.hunt(
                 _servers.value, whitelist = mode == NetworkMode.WHITELIST,
-                operator = operatorName, expired = refreshExpired(), first = lastGood[goodId()].orEmpty(),
+                operator = operatorName, expired = scoreMatrix.expired, first = lastGood[goodId()].orEmpty(),
                 stillValid = { vpnRunning.value && netId == _networkId.value && mode == _networkMode.value },
                 onFirst = { useLiveServers() }
             )
@@ -659,7 +659,7 @@ class BrainController(
         try {
             val valid = { vpnRunning.value && netId == _networkId.value && mode == _networkMode.value && interactive() && probePolicy().compareAll }
             val before = health.latency(defaultVpnKey)
-            val expired = refreshExpired()
+            val expired = scoreMatrix.expired
             val best = hunter().findFastest(_servers.value.filter { it.subscriptionId !in expired }, valid) ?: return
             fastestAt[id] = now
             useLiveServers()
