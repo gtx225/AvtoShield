@@ -47,7 +47,9 @@ class Sharing(private val context: Context, private val core: GoCoreNative) {
                     brain.updateSettings { it.copy(guestSeeds = tokens) }
                 }
                 if (cfg.smartSharing) {
-                    val keys = listOf(key) + brain.servers.value.asSequence()
+                    val servers = brain.servers.value
+                    val keys = listOf(key) + (brain.health.standby(servers, key) + servers)
+                        .asSequence().distinctBy { it.key }.filterNot { brain.health.isDead(it.key) }
                         .filter { it.supported && it.key != key }
                         .map { it.key }.take(6).filter { brain.ensureServerLoaded(it) }.take(2).toList()
                     val profiles = core.gateway(ip, keys, seeds.take(4))

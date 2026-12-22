@@ -12,7 +12,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.Job
 import ru.avtoshield.vpn.AvtoShieldApp
 import ru.avtoshield.vpn.model.AppRule
 import ru.avtoshield.vpn.model.AppSettings
@@ -126,12 +126,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Text shared by another application or taken from the clipboard. Nothing is added without a confirmation. */
     val offered = MutableStateFlow<ru.avtoshield.vpn.subscription.SharedText?>(null)
-    fun offer(text: String) { offered.value = ru.avtoshield.vpn.subscription.SharedText.find(text.take(2_000_000)) }
+    private var offerJob: Job? = null
+    fun offer(text: String) {
+        offerJob?.cancel()
+        offerJob = viewModelScope.launch {
+            offered.value = withContext(Dispatchers.Default) {
+                ru.avtoshield.vpn.subscription.SharedText.find(text.take(2_000_000))
+            }
+        }
+    }
 
-    suspend fun acceptOffer(found: ru.avtoshield.vpn.subscription.SharedText, name: String): String = withContext(Dispatchers.IO) {
+    suspend fun acceptOffer(found: ru.avtoshield.vpn.subscription.SharedText, name: String, sendHwid: Boolean): String = withContext(Dispatchers.IO) {
         if (found.serverCount > 0) {
             if (brain.importRawContent(name.ifBlank { "Мои серверы" }, found.servers)) "" else "Эти серверы не удалось прочитать"
-        } else if (found.subscriptions.count { brain.addSubscription(name, it, true) } > 0) "" else "Эта подписка уже добавлена"
+        } else if (found.subscriptions.count { brain.addSubscription(name, it, sendHwid) } > 0) "" else "Эта подписка уже добавлена"
     }
 
     suspend fun saveSubscription(name: String, input: String, fromText: Boolean, sendHwid: Boolean) =

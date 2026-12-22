@@ -30,7 +30,10 @@ class AvtoShieldApp : Application() {
         brain = BrainController(
             store = store,
             backend = goCore,
-            deviceIdProvider = { deviceId }
+            deviceIdProvider = { deviceId },
+            lowMemory = getSystemService(android.app.ActivityManager::class.java).isLowRamDevice,
+            metered = { getSystemService(android.net.ConnectivityManager::class.java).isActiveNetworkMetered },
+            interactive = { getSystemService(android.os.PowerManager::class.java).isInteractive }
         )
         ru.avtoshield.vpn.widget.WidgetUpdater.watch(this, kotlinx.coroutines.CoroutineScope(
             kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default))

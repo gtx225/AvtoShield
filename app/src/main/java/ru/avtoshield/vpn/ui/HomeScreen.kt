@@ -93,7 +93,8 @@ fun HomeScreen(
 
     val phase by vm.brain.connection.state.collectAsStateWithLifecycle()
     val waiting by vm.searching.collectAsStateWithLifecycle()
-    val visual = if (phase == VpnState.ONLINE && waiting) VpnState.SEARCHING else phase
+    val verified by vm.brain.routeVerified.collectAsStateWithLifecycle()
+    val visual = if (phase == VpnState.ONLINE && (waiting || (!verified && huntStatus.isNotBlank()))) VpnState.SEARCHING else phase
     val issue by vm.brain.storageIssue.collectAsStateWithLifecycle()
 
     Column(
@@ -110,11 +111,14 @@ fun HomeScreen(
         }
         Guardian(visual, settings.festiveHat, onToggleVpn)
         val hasServers = servers.any { it.supported }
-        Text(visual.title(hasServers), fontSize = 25.sp, fontWeight = FontWeight.Bold,
+        val title = if (visual == VpnState.ONLINE && hasServers && !verified) "Сервер не проверен" else visual.title(hasServers)
+        Text(title, fontSize = 25.sp, fontWeight = FontWeight.Bold,
             color = if (phase == VpnState.ERROR) Rose else TextPrimary)
         Text(when {
             phase == VpnState.ERROR -> "Проверьте журнал и нажмите на круг для повтора"
-            running && !hasServers -> "Сайты идут напрямую, YouTube приложение пробует ускорить само. Для заблокированных сайтов добавьте подписку."
+            running && !hasServers -> "Нет доступных серверов. Проверьте подписки и правила приложений."
+            running && huntStatus.isNotBlank() -> huntStatus
+            running && !verified -> "Туннель запущен. Жду ответа сервера."
             running -> "$netLabel  ·  " + if (wl) "Белый список" else "Обычная сеть"
             else -> "Нажмите на круг, чтобы подключиться"
         }, color = TextSecondary, fontSize = 14.sp, textAlign = TextAlign.Center)
@@ -135,7 +139,7 @@ fun HomeScreen(
                     Text(if (subs.isEmpty()) "Добавить подписку  →" else "Проверить подписки  →",
                         color = Indigo, fontWeight = FontWeight.SemiBold)
                     Text(if (subs.isEmpty()) "Для маршрутов через VPN нужна ссылка или список серверов."
-                        else subs.firstOrNull { it.lastError.isNotBlank() }?.lastError ?: "Серверы загружаются…",
+                        else subs.firstOrNull { it.lastError.isNotBlank() }?.lastError ?: "Проверьте срок действия и доступность серверов.",
                         color = TextPrimary, fontSize = 13.sp)
                 }
             }

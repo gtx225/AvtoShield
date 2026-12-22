@@ -384,9 +384,9 @@ class AvtoShieldVpnService : VpnService(), GoCoreNative.HostCallbacks {
             if (score > bestScore) {
                 bestScore = score
                 bestInfo = when {
-                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> NetInfo("wifi:${lp?.interfaceName ?: "wlan"}", "Wi-Fi", dns, hasGlobalIpv6)
-                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> NetInfo("cell:${lp?.interfaceName ?: "rmnet"}", "Мобильная сеть", dns, hasGlobalIpv6)
-                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> NetInfo("eth:${lp?.interfaceName ?: "eth"}", "Ethernet", dns, hasGlobalIpv6)
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> NetInfo("wifi:${lp?.interfaceName ?: "wlan"}:${n.networkHandle}", "Wi-Fi", dns, hasGlobalIpv6)
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> NetInfo("cell:${lp?.interfaceName ?: "rmnet"}:${n.networkHandle}", "Мобильная сеть", dns, hasGlobalIpv6)
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> NetInfo("eth:${lp?.interfaceName ?: "eth"}:${n.networkHandle}", "Ethernet", dns, hasGlobalIpv6)
                     else -> NetInfo("net:other", "Сеть", dns, hasGlobalIpv6)
                 }
             }

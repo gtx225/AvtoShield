@@ -15,9 +15,10 @@ data class Timing(val openMs: Long, val pingMs: Long = 0L)
  * only the rest get a real request through the tunnel. An open port alone is not proof: during whitelists
  * some addresses accept a connection but pass no traffic.
  */
-class ServerHunter(
+internal class ServerHunter(
     private val health: ServerHealth,
-    private val io: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(PROBE_BATCH),
+    private val policy: ProbePolicy = ProbePolicy.forDevice(false, false, 8),
+    private val io: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(policy.tunnels),
     private val openPorts: suspend (Set<Pair<String, Int>>) -> Map<Pair<String, Int>, Long>,
     private val probe: (ServerEntry) -> Timing?
 ) {
@@ -28,12 +29,14 @@ class ServerHunter(
     ): Int = coroutineScope {
         var found = 0
         val order = ServerHealth.checkOrder(servers, whitelist, operator, expired, first) { health.isDead(it) }
-        for (batch in order.chunked(TCP_BATCH)) {
+        for (batch in order.chunked(policy.tcp)) {
+            if (!stillValid()) return@coroutineScope found
             val open = openPorts(batch.mapTo(LinkedHashSet()) { it.address to it.port })
             if (!stillValid()) return@coroutineScope found
             val (reachable, closed) = batch.partition { (it.address to it.port) in open }
             closed.forEach { health.fail(it.key) }
-            for (group in reachable.chunked(PROBE_BATCH)) {
+            for (group in reachable.chunked(policy.tunnels)) {
+                if (!stillValid()) return@coroutineScope found
                 val results = group.map { s -> async(io) { s to probe(s) } }.awaitAll()
                 if (!stillValid()) return@coroutineScope found
                 for ((s, ms) in results) if (ms == null) health.fail(s.key) else health.ok(s.key, ms.openMs, ms.pingMs)
@@ -54,7 +57,8 @@ class ServerHunter(
     suspend fun findFastest(servers: List<ServerEntry>, stillValid: () -> Boolean = { true }): ServerEntry? = coroutineScope {
         val times = HashMap<Pair<String, Int>, Long>()
         val usable = servers.filter { it.supported && !ServerHealth.isDomesticExit(it) }
-        for (batch in usable.map { it.address to it.port }.distinct().chunked(TCP_BATCH)) {
+        for (batch in usable.map { it.address to it.port }.distinct().chunked(policy.tcp)) {
+            if (!stillValid()) return@coroutineScope null
             times += openPorts(batch.toSet())
             if (!stillValid()) return@coroutineScope null
         }
@@ -63,14 +67,20 @@ class ServerHunter(
             .sortedBy { times[it.address to it.port] }.take(NEAREST)
         val known = health.live(servers).take(FINALISTS)
         val results = ArrayList<Pair<ServerEntry, Timing>>()
-        for (group in (near + known).distinctBy { it.key }.chunked(PROBE_BATCH / 2)) {
-            for ((s, t) in group.map { s -> async(io) { s to probe(s) } }.awaitAll())
+        for (group in (near + known).distinctBy { it.key }.chunked((policy.tunnels / 2).coerceAtLeast(1))) {
+            if (!stillValid()) return@coroutineScope null
+            val probed = group.map { s -> async(io) { s to probe(s) } }.awaitAll()
+            if (!stillValid()) return@coroutineScope null
+            for ((s, t) in probed)
                 if (t == null) health.fail(s.key) else { health.ok(s.key, t.openMs, t.pingMs); results += s to t }
             if (!stillValid()) return@coroutineScope null
         }
         results.sortedBy { it.second.openMs }.take(FINALISTS).mapNotNull { (s, first) ->
             var best = first
-            repeat(2) { probe(s)?.let { if (it.openMs < best.openMs) best = it } }
+            repeat(2) {
+                if (!stillValid()) return@coroutineScope null
+                probe(s)?.let { if (it.openMs < best.openMs) best = it }
+            }
             if (!stillValid()) return@coroutineScope null
             health.ok(s.key, best.openMs, best.pingMs)
             s to best
@@ -81,7 +91,5 @@ class ServerHunter(
         private const val PER_ADDRESS = 2
         private const val NEAREST = 30
         private const val FINALISTS = 5
-        private const val TCP_BATCH = 96
-        private const val PROBE_BATCH = 10
     }
 }

@@ -2,6 +2,9 @@ package ru.avtoshield.vpn.ui
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.foundation.layout.Row
+import androidx.compose.ui.Alignment
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -23,6 +26,7 @@ fun OfferDialog(vm: MainViewModel) {
     val found = offered ?: return
     var name by remember(found) { mutableStateOf("") }
     var error by remember(found) { mutableStateOf("") }
+    var sendHwid by remember(found) { mutableStateOf(false) }
     var saving by remember(found) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val close = { vm.offered.value = null }
@@ -41,6 +45,12 @@ fun OfferDialog(vm: MainViewModel) {
             Column {
                 Text(what)
                 OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, label = { Text("Название (необязательно)") })
+                if (found.subscriptions.isNotEmpty()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = sendHwid, onCheckedChange = { sendHwid = it })
+                        Text("Отправлять провайдеру ID устройства (HWID)")
+                    }
+                }
                 if (error.isNotBlank()) Text(error, color = Rose)
             }
         },
@@ -48,7 +58,7 @@ fun OfferDialog(vm: MainViewModel) {
             TextButton(enabled = !saving, onClick = {
                 saving = true
                 scope.launch {
-                    error = vm.acceptOffer(found, name.trim())
+                    error = vm.acceptOffer(found, name.trim(), sendHwid)
                     saving = false
                     if (error.isBlank()) close()
                 }

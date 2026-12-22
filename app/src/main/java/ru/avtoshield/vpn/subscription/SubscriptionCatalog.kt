@@ -15,6 +15,16 @@ internal class SubscriptionCatalog(initial: List<ServerEntry>) {
         private set
     val routes get() = entries.distinctBy { it.key }
 
+    // Retain every original configuration on disk. A renewed source becomes usable again
+    // and a duplicate from another, still active source takes precedence immediately.
+    fun available(inactive: Set<String>): List<ServerEntry> {
+        if (inactive.isEmpty()) return routes
+        val (unavailable, active) = entries.partition { it.subscriptionId in inactive }
+        return (active + unavailable.map {
+            it.copy(supported = false, unsupportedReason = "Подписка отключена или закончилась")
+        }).distinctBy { it.key }
+    }
+
     fun replace(id: String, servers: List<ServerEntry>) {
         entries = entries.filterNot { it.subscriptionId == id } + servers
     }

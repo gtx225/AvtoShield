@@ -55,10 +55,13 @@ class BrainController(
     private val store: JsonStore,
     val backend: ProxyEngineBackend,
     val rootNfqws: RootNfqwsManager = RootNfqwsManager(),
-    private val deviceIdProvider: () -> String = { "android-default" }
+    private val deviceIdProvider: () -> String = { "android-default" },
+    private val lowMemory: Boolean = false,
+    private val metered: () -> Boolean = { true },
+    private val interactive: () -> Boolean = { true }
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val probeDispatcher = Dispatchers.IO.limitedParallelism(8)
+    private val probeDispatcher = Dispatchers.IO.limitedParallelism(if (lowMemory) 2 else 3)
     private val opMutex = Mutex()
 
     private val loaded = store.load()
@@ -79,7 +82,7 @@ class BrainController(
     private val catalog = SubscriptionCatalog(loaded.servers.map { it.copy(tags = SubscriptionParser.detectTags(it.label)) })
     private val _refreshing = MutableStateFlow(emptySet<String>())
     val refreshing = _refreshing.asStateFlow()
-    private val _servers = MutableStateFlow(catalog.routes)
+    private val _servers = MutableStateFlow(catalog.available(refreshExpired()))
     val servers: StateFlow<List<ServerEntry>> = _servers.asStateFlow()
 
     private val _rules = MutableStateFlow(loaded.rules)
@@ -120,6 +123,8 @@ class BrainController(
 
     /** The server that carries everything without a rule of its own; null when there is none. */
     private val _activeServer = MutableStateFlow<ServerEntry?>(null)
+    private val _routeVerified = MutableStateFlow(false)
+    val routeVerified = _routeVerified.asStateFlow()
     val activeServer: StateFlow<ServerEntry?> = _activeServer.asStateFlow()
     fun latencyOf(server: ServerEntry): Long = health.ping(server.key) ?: health.latency(server.key) ?: server.globalLatencyMs
 
@@ -146,11 +151,14 @@ class BrainController(
     @Volatile
     private var pendingNetworkCheckJob: Job? = null
 
-    private val hunter = ServerHunter(health, openPorts = { backend.openPorts(it) }) { probeServer(it.key) }
+    private fun probePolicy() = ProbePolicy.forDevice(
+        _networkId.value.startsWith("cell:") || metered(), lowMemory, Runtime.getRuntime().availableProcessors()
+    )
+    private fun hunter() = ServerHunter(health, probePolicy(), openPorts = { backend.openPorts(it) }) { probeServer(it.key) }
     private val hunting = java.util.concurrent.atomic.AtomicBoolean(false)
     private val checkingDefault = java.util.concurrent.atomic.AtomicBoolean(false)
     private val vpnFailures = HashMap<String, java.util.ArrayDeque<Long>>()
-    private var lastDefaultProbeMs = 0L
+    @Volatile private var lastDefaultProbeMs = 0L
     private val droppedKeys = java.util.concurrent.ConcurrentLinkedQueue<String>()
     @Volatile private var nextHuntMs = 0L
     /** Name of the operator of the SIM used for data, "" on Wi-Fi: providers put it into server names. */
@@ -211,6 +219,8 @@ class BrainController(
             pendingNetworkCheckJob?.cancel()
             loadedServerCache.clear()
             health.reset()
+            _routeVerified.value = false
+            lastDefaultProbeMs = 0L
             nextHuntMs = 0L
             _networkId.value = "default"
             networkDns = null
@@ -229,6 +239,7 @@ class BrainController(
         if (newNetId == "net:unknown") {
             pendingNetworkCheckJob?.cancel()
             _networkId.value = newNetId
+            _routeVerified.value = false
             _networkLabel.value = label
             return
         }
@@ -245,6 +256,8 @@ class BrainController(
             // always triggers applyNetworkMode() on a real mode change (never sticks in old WHITELIST).
             whitelistDetector.resetOnNetworkChange(_networkMode.value)
             health.reset()
+            _routeVerified.value = false
+            lastDefaultProbeMs = 0L
             nextHuntMs = 0L
             // Preserve persisted DPI cooldowns across cold-start ("default" -> actual network);
             // only clear them when genuinely switching from one real network to another.
@@ -252,12 +265,12 @@ class BrainController(
                 scoreMatrix.clearDpiCooldown()
                 telemetryEvaluator.clear()
             }
-            val dnsInfo = if (!localDns.isNullOrBlank()) ", DNS=$localDns" else ""
-            log("INFO", "Смена сети: $label ($newNetId$dnsInfo, IPv6=${if (hasIpv6) "да" else "нет"})")
+            log("INFO", "Смена сети: $label (IPv6=${if (hasIpv6) "да" else "нет"})")
             // Push updated LocalDNS/NetworkID/HasIPv6 into gVisor immediately before WL HTTP probes run.
-            syncTunConfig()
             // Streams shared by connections (XHTTP, gRPC) are tied to the old network: start with fresh ones.
             if (prevNetId != "default") loadedServerCache.toList().forEach(::unloadServer)
+            refreshDefaultVpnKey()
+            syncTunConfig()
             // Debounce WL probe by 1.5s on real network switches so Wi-Fi <-> LTE handoff, routes,
             // and DNS finish settling before RU/global probes run.
             pendingNetworkCheckJob?.cancel()
@@ -558,6 +571,8 @@ class BrainController(
         }
         if (prev != mode) {
             health.reset()
+            _routeVerified.value = false
+            lastDefaultProbeMs = 0L
             nextHuntMs = 0L
         }
         syncRootNfqwsForMode(mode)
@@ -573,7 +588,7 @@ class BrainController(
         val res = backend.probeUrl(
             ProbeRequest(RouteKind.VPN, serverKey = key, url = HEALTH_URL, timeoutMs = timeoutMs)
         )
-        if (res.ok) return Timing(res.latencyMs.coerceAtLeast(1), res.rttMs)
+        if (res.ok && res.statusCode == 204) return Timing(res.latencyMs.coerceAtLeast(1), res.rttMs)
         // Hundreds of candidates are tried: do not keep dead ones loaded in the core.
         if (key != defaultVpnKey && !health.isLive(key)) unloadServer(key)
         return null
@@ -591,16 +606,17 @@ class BrainController(
         val netId = _networkId.value
         val mode = _networkMode.value
         try {
-            if (netId == "net:unknown" || _servers.value.isEmpty()) return
+            if (netId == "net:unknown" || !hasServers) return
             _huntStatus.value = "Ищу рабочий сервер..."
             log("WL", "Поиск рабочего сервера: $reason")
+            val hunter = hunter()
             val found = hunter.hunt(
                 _servers.value, whitelist = mode == NetworkMode.WHITELIST,
                 operator = operatorName, expired = refreshExpired(), first = lastGood[goodId()].orEmpty(),
                 stillValid = { vpnRunning.value && netId == _networkId.value && mode == _networkMode.value },
                 onFirst = { useLiveServers() }
             )
-            if (netId != _networkId.value || mode != _networkMode.value) return
+            if (!vpnRunning.value || netId != _networkId.value || mode != _networkMode.value) return
             // A bridge must be at hand before it is needed.
             val all = _servers.value
             if (all.any { ServerTag.BRIDGE in it.tags } && health.live(all).none { ServerTag.BRIDGE in it.tags }) {
@@ -610,7 +626,7 @@ class BrainController(
                     stillValid = { vpnRunning.value && netId == _networkId.value && mode == _networkMode.value },
                     onFirst = { if (found == 0) useLiveServers() })
             }
-            if (netId != _networkId.value || mode != _networkMode.value) return
+            if (!vpnRunning.value || netId != _networkId.value || mode != _networkMode.value) return
             useLiveServers()
             health.live(all).take(8).map { it.key }.takeIf { it.isNotEmpty() }?.let { lastGood[goodId()] = it; persistSoon() }
             val took = (System.currentTimeMillis() - now) / 1000
@@ -618,7 +634,9 @@ class BrainController(
             // Nothing works: retry soon, but do not hammer the network and battery.
             nextHuntMs = System.currentTimeMillis() + if (found > 0) 20_000L else 60_000L
             refreshSilentSubscriptions()
-            if (found > 0) scope.launch { findFastest() }
+            if (found > 0 && probePolicy().compareAll && interactive()) {
+                scope.launch { delay(2_000); if (netId == _networkId.value) findFastest() }
+            }
         } finally {
             _huntStatus.value = ""
             hunting.set(false)
@@ -639,15 +657,15 @@ class BrainController(
         val netId = _networkId.value
         val mode = _networkMode.value
         try {
-            val valid = { vpnRunning.value && netId == _networkId.value && mode == _networkMode.value }
+            val valid = { vpnRunning.value && netId == _networkId.value && mode == _networkMode.value && interactive() && probePolicy().compareAll }
             val before = health.latency(defaultVpnKey)
             val expired = refreshExpired()
-            val best = hunter.findFastest(_servers.value.filter { it.subscriptionId !in expired }, valid) ?: return
+            val best = hunter().findFastest(_servers.value.filter { it.subscriptionId !in expired }, valid) ?: return
             fastestAt[id] = now
             useLiveServers()
             lastGood[id] = health.live(_servers.value).take(8).map { it.key }
             persistSoon()
-            log("SWITCH", "Самый быстрый сервер: ${best.label}, сайт открывается за ${health.latency(best.key)} мс" +
+            log("SWITCH", "Лучший проверенный маршрут открывает сайт за ${health.latency(best.key)} мс" +
                 (before?.let { " (было $it)" } ?: "") + ", пинг ${health.ping(best.key) ?: "—"} мс")
         } finally {
             hunting.set(false)
@@ -658,6 +676,15 @@ class BrainController(
 
     private fun refreshExpired(): Set<String> =
         _subscriptions.value.filter { it.ended() || !it.enabled }.mapTo(HashSet()) { it.id }.also { scoreMatrix.expired = it }
+
+    @Synchronized
+    private fun refreshAvailability() {
+        val old = scoreMatrix.expired
+        val inactive = refreshExpired()
+        if (old == inactive) return
+        _servers.value = catalog.available(inactive)
+        useLiveServers()
+    }
 
     private fun useLiveServers() {
         failedProbeBackoffUntilMs.clear()
@@ -702,13 +729,17 @@ class BrainController(
      */
     suspend fun checkDefaultServer(suspicious: Boolean = false) {
         if (!vpnRunning.value || hunting.get() || _networkId.value == "net:unknown") return
+        refreshAvailability()
+        if (!hasServers) return
+        val network = _networkId.value
+        val mode = _networkMode.value
         if (!checkingDefault.compareAndSet(false, true)) return
         var reason: String? = null
         try {
             val key = defaultVpnKey
             val now = System.currentTimeMillis()
             val traffic = if (key.isBlank()) null else backend.lastAnswerMs(key)
-            if (!suspicious && health.isLive(key) && health.standby(_servers.value, key).isNotEmpty() &&
+            if (!suspicious && health.isLive(key) &&
                 (traffic != null && traffic < IDLE_CHECK_MS || now - lastDefaultProbeMs < IDLE_CHECK_MS)
             ) {
                 refreshStandby(key)
@@ -731,8 +762,10 @@ class BrainController(
                     }
                 }
             }
+            if (!vpnRunning.value || network != _networkId.value || mode != _networkMode.value || defaultVpnKey != key) return
             if (ms != null) {
                 health.ok(key, ms.openMs, ms.pingMs)
+                _routeVerified.value = true
             } else {
                 if (key.isNotBlank()) markDead(key)
                 // Check a spare before switching to it, so that one dead server is not replaced with another.
@@ -748,7 +781,7 @@ class BrainController(
                 }
                 useLiveServers()
             }
-            if (health.standby(_servers.value, defaultVpnKey).isEmpty() || !health.isLive(defaultVpnKey)) {
+            if (!health.isLive(defaultVpnKey) || (_servers.value.any { it.supported && it.key != defaultVpnKey } && health.standby(_servers.value, defaultVpnKey).isEmpty())) {
                 reason = if (ms == null) "сервер не отвечает" else "нет запасного"
             }
         } finally {
@@ -1127,13 +1160,12 @@ class BrainController(
                     expireEpochSec = if (result.expireEpochSec > 0) result.expireEpochSec else it.expireEpochSec
                 ) else it
             }
-            refreshExpired()
-            log("WARN", "Подписка не действует: $notice")
+            refreshAvailability()
+            log("WARN", "Провайдер прислал уведомление вместо списка серверов")
             persist()
             return false
         }
         if (result.ok) {
-            mergeServersForSub(id, servers)
             _subscriptions.value = _subscriptions.value.map {
                 if (it.id == id) it.copy(
                     lastUpdatedMs = now,
@@ -1145,6 +1177,7 @@ class BrainController(
                     expireEpochSec = result.expireEpochSec
                 ) else it
             }
+            mergeServersForSub(id, servers)
             log("INFO", "Подписка обновлена: ${servers.size} серверов")
             val wasEnded = sub.ended(); refreshExpired()
             if (wasEnded || health.standby(_servers.value, defaultVpnKey).isEmpty()) {
@@ -1184,16 +1217,12 @@ class BrainController(
         val previous = _servers.value
         val moved = successors(catalog.entries.filter { it.subscriptionId == subId }, newList)
         catalog.replace(subId, newList)
-        val merged = catalog.routes
+        val merged = catalog.available(refreshExpired())
         _servers.value = merged
         val keys = merged.mapTo(mutableSetOf()) { it.key }
         val gone = previous.filter { it.key !in keys }.map { it.key }
-        // The server the user pinned an application to has got new settings: follow it.
+        // A matching display name may inform search order, never change an explicit user pin.
         if (moved.isNotEmpty()) {
-            _rules.value = _rules.value.mapValues { (_, rule) ->
-                val next = moved[rule.pinnedServerKey]
-                if (next != null && rule.pinnedServerKey !in keys) rule.copy(pinnedServerKey = next) else rule
-            }
             for ((id, good) in lastGood) lastGood[id] = good.map { if (it in keys) it else moved[it] ?: it }
         }
         scoreMatrix.pruneRemovedServers(keys)
@@ -1259,8 +1288,9 @@ class BrainController(
     fun ensureServerLoaded(key: String): Boolean {
         if (!backend.isAvailable) return false
         if (key.isBlank()) return false
-        if (key in loadedServerCache) return true
+        if (key in loadedServerCache && scoreMatrix.expired.isEmpty()) return true
         val srv = _servers.value.firstOrNull { it.key == key && it.supported } ?: return false
+        if (key in loadedServerCache) return true
         val res = backend.upsertServer(key, srv.outboundJson)
         if (res.isFailure) {
             log("ERROR", "Не удалось загрузить конфигурацию сервера")
@@ -1270,6 +1300,7 @@ class BrainController(
         return true
     }
 
+    @Synchronized
     private fun refreshDefaultVpnKey() {
         val srvs = _servers.value
         val wl = _networkMode.value == NetworkMode.WHITELIST
@@ -1282,26 +1313,38 @@ class BrainController(
         val best = (if (keep) current else fastest) ?: if (wl) {
             scoreMatrix.bestWhitelistVerifiedServer(srvs)
                 ?: scoreMatrix.bestServer(
-                    pkg = "com.google.android.apps.bard",
+                    pkg = "default-route",
                     candidates = srvs,
                     whitelistMode = true
                 )
         } else {
             scoreMatrix.bestServer(
-                pkg = "com.google.android.apps.bard",
+                pkg = "default-route",
                 candidates = srvs,
                 whitelistMode = false
             )
         }
         defaultVpnKey = best?.key.orEmpty()
+        _routeVerified.value = best != null && health.isLive(best.key)
         _activeServer.value = best
         preferred = defaultVpnKey
     }
 
+    @Synchronized
+    private fun resolveDefault(): String {
+        val selected = firstLoadable(defaultVpnKey, _servers.value, health, ::ensureServerLoaded)
+        defaultVpnKey = selected?.key.orEmpty()
+        _routeVerified.value = selected != null && health.isLive(selected.key)
+        _activeServer.value = selected
+        preferred = defaultVpnKey
+        return defaultVpnKey
+    }
+
+    @Synchronized
     private fun syncTunConfig() {
         if (!backend.isAvailable || !vpnRunning.value) return
         val cfg = _settings.value
-        if (defaultVpnKey.isNotBlank()) ensureServerLoaded(defaultVpnKey)
+        val loadedKey = resolveDefault()
         val spare = health.standby(_servers.value, defaultVpnKey).filter { ensureServerLoaded(it.key) }.map { it.key }
         val dropped = generateSequence { droppedKeys.poll() }.toList()
         backend.updateTun(
@@ -1311,7 +1354,7 @@ class BrainController(
             networkId = _networkId.value,
             localDns = networkDns ?: cfg.localDns,
             remoteDns = cfg.remoteDns,
-            defaultVpnKey = defaultVpnKey,
+            defaultVpnKey = loadedKey,
             splitDns = cfg.splitDnsEnabled,
             hasIpv6 = hasGlobalIpv6
         )
@@ -1345,8 +1388,9 @@ class BrainController(
     }
 
     fun prepareDefaultServer(): String {
+        refreshAvailability()
         refreshDefaultVpnKey()
-        return defaultVpnKey.takeIf { ensureServerLoaded(it) }.orEmpty()
+        return resolveDefault()
     }
 
     fun getDefaultVpnKey(): String = defaultVpnKey
