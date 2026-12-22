@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"avtoshield-core/pkg/dpi"
@@ -105,10 +106,10 @@ func ProbeURL(ctx context.Context, eng engine.ProxyEngine, dpiStore *dpi.Strateg
 		httpReq.Header.Set(k, v)
 	}
 
-	var asked, answered time.Time
+	var asked, answered atomic.Int64
 	httpReq = httpReq.WithContext(httptrace.WithClientTrace(httpReq.Context(), &httptrace.ClientTrace{
-		WroteRequest:         func(httptrace.WroteRequestInfo) { asked = time.Now() },
-		GotFirstResponseByte: func() { answered = time.Now() },
+		WroteRequest:         func(httptrace.WroteRequestInfo) { asked.Store(time.Since(start).Nanoseconds()) },
+		GotFirstResponseByte: func() { answered.Store(time.Since(start).Nanoseconds()) },
 	}))
 	resp, err := client.Do(httpReq)
 	lat := time.Since(start).Milliseconds()
@@ -117,7 +118,8 @@ func ProbeURL(ctx context.Context, eng engine.ProxyEngine, dpiStore *dpi.Strateg
 	}
 	defer resp.Body.Close()
 	rtt := int64(0)
-	if d := answered.Sub(asked); !asked.IsZero() && d > 0 {
+	if a, b := asked.Load(), answered.Load(); a > 0 && b > a {
+		d := time.Duration(b - a)
 		rtt = max(d.Milliseconds(), 1)
 	}
 
@@ -142,7 +144,7 @@ func ProbeURL(ctx context.Context, eng engine.ProxyEngine, dpiStore *dpi.Strateg
 		}
 	}
 
-	ok := resp.StatusCode > 0 && resp.StatusCode < 500 && !regionBlocked
+	ok := probeSuccess(httpReq.URL.Path, resp.StatusCode, regionBlocked)
 	// Keep ordinary probes compact; allow larger bodies when callers explicitly raise maxBytes (e.g. subscription fetch fallback).
 	if req.MaxBytes <= 16384 && len(snippet) > 512 {
 		snippet = snippet[:512]
@@ -158,4 +160,15 @@ func ProbeURL(ctx context.Context, eng engine.ProxyEngine, dpiStore *dpi.Strateg
 		RegionBlocked: regionBlocked,
 		UserInfo:      resp.Header.Get("subscription-userinfo"),
 	}
+}
+
+// A captive portal can return a sign-in page instead of the expected empty response.
+func probeSuccess(path string, status int, blocked bool) bool {
+	if blocked {
+		return false
+	}
+	if path == "/generate_204" || path == "/gen_204" {
+		return status == http.StatusNoContent
+	}
+	return status >= 200 && status < 300
 }

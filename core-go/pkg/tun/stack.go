@@ -170,14 +170,21 @@ func NewStack(cfg Config, eng engine.ProxyEngine, dpiStore *dpi.StrategyStore) (
 func (st *Stack) UpdateConfig(mode protocol.NetworkMode, networkID, localDNS, remoteDNS, defaultVpnKey string, hasIPv6 *bool, split bool, standby, dropped []string) {
 	st.mu.Lock()
 	netChanged := networkID != "" && st.cfg.NetworkID != networkID
+	dnsChanged := netChanged || st.cfg.SplitDNS != split || st.defaultVpn != defaultVpnKey ||
+		(localDNS != "" && localDNS != st.cfg.LocalDNS) || (remoteDNS != "" && remoteDNS != st.cfg.RemoteDNS) ||
+		(mode != "" && mode != st.cfg.NetworkMode) || (hasIPv6 != nil && *hasIPv6 != st.cfg.HasIPv6)
 	st.standby = standby
 	if mode != "" {
 		st.cfg.NetworkMode = mode
 	}
-	if netChanged {
+	if dnsChanged {
+		// Old in-flight queries must never populate the new network's cache.
+		st.dns = newDNSCache()
 		st.ipDomains.Clear()
-		st.deadDirect.Clear()
 		st.domainCount.Store(0)
+	}
+	if netChanged {
+		st.deadDirect.Clear()
 		st.cfg.NetworkID = networkID
 	}
 	if localDNS != "" {
@@ -192,14 +199,16 @@ func (st *Stack) UpdateConfig(mode protocol.NetworkMode, networkID, localDNS, re
 	st.cfg.SplitDNS = split
 	st.defaultVpn = defaultVpnKey
 	st.mu.Unlock()
+	if dnsChanged {
+		st.closeDNSSessions()
+	}
 	if netChanged {
 		// Sockets of the previous network are dead, but nobody will tell the applications.
-		st.dns.clear()
+
 		st.paths.clear()
 		if e, ok := st.eng.(interface{ DropSpares() }); ok {
 			e.DropSpares()
 		}
-		st.closeDNSSessions()
 		st.dropFlows(func(string) bool { return true })
 	} else if len(dropped) > 0 {
 		st.dropFlows(func(key string) bool { return key != "" && slices.Contains(dropped, key) })
@@ -215,6 +224,9 @@ func (st *Stack) snapshotConfig() (Config, string) {
 // Close shuts down the TUN stack and goroutines cleanly.
 func (st *Stack) Close() error {
 	st.cancel()
+	if e, ok := st.eng.(interface{ DropSpares() }); ok {
+		e.DropSpares()
+	}
 	st.closeDNSSessions()
 	st.ioWG.Wait() // the writer uses the raw descriptor
 	st.linkEP.Close()

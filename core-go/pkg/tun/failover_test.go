@@ -292,3 +292,46 @@ func TestPulseReportsSilenceOnlyWhenNothingAnswers(t *testing.T) {
 	(*pulse)(nil).sent()
 	(*pulse)(nil).got()
 }
+
+func TestOnlyHandshakeCanBeRetried(t *testing.T) {
+	h := []byte{0x16, 3, 1, 0, 8, 1, 0, 0, 4, 1, 2, 3, 4}
+	if completeClientHello(append(h, 0x17, 3, 3, 0, 1, 1)) {
+		t.Fatal("second record would be sent twice")
+	}
+	h[4]++
+	if completeClientHello(append(h, 0)) {
+		t.Fatal("extra payload in handshake")
+	}
+}
+
+func TestDNSConfigIsolation(t *testing.T) {
+	st, _ := newTestStack(t, map[string]string{"A": "ok", "B": "ok"})
+	defer st.closeDNSSessions()
+	q := dnsQuery(1, "a.org")
+	st.resolveDNS(q)
+	previous := st.dns
+	st.UpdateConfig("", "", "", "9.9.9.9", "A", nil, true, nil, nil)
+	if st.dns == previous {
+		t.Fatal("old resolver cache kept")
+	}
+	previous = st.dns
+	st.UpdateConfig("", "", "", "", "B", nil, true, nil, nil)
+	if st.dns == previous {
+		t.Fatal("old server cache kept")
+	}
+	previous = st.dns
+	st.UpdateConfig("", "", "", "", "B", nil, false, nil, nil)
+	if st.dns == previous {
+		t.Fatal("split DNS cache kept")
+	}
+	if _, _, ok := dnsLifetime(dnsReply(q, 0)); ok {
+		t.Fatal("zero TTL should not be cached")
+	}
+	resp := dnsReply(q, 100)
+	for _, code := range []byte{0, 2, 3, 5} {
+		resp[3] = code
+		if usableDNSResponse(resp) != (code == 0 || code == 3) {
+			t.Errorf("rcode %d", code)
+		}
+	}
+}

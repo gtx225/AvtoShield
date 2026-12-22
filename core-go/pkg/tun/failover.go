@@ -338,7 +338,8 @@ func completeClientHello(buf []byte) bool {
 	}
 	record := int(binary.BigEndian.Uint16(buf[3:]))
 	body := int(buf[6])<<16 | int(buf[7])<<8 | int(buf[8])
-	return len(buf) >= 5+record && record >= 4+body
+	// Never resend coalesced application data (including early data).
+	return len(buf) == 5+record && record == 4+body
 }
 
 // ---- Active flows ----

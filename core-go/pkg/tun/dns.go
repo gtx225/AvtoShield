@@ -96,12 +96,6 @@ func (c *dnsCache) put(key string, msg []byte, now time.Time) {
 	c.items[key] = &dnsEntry{msg: append([]byte(nil), msg...), ttls: offs, stored: now, ttl: ttl}
 }
 
-func (c *dnsCache) clear() {
-	c.mu.Lock()
-	clear(c.items)
-	c.mu.Unlock()
-}
-
 // dnsLifetime tells how long a reply may be cached. Errors and truncated replies are not cacheable.
 func dnsLifetime(msg []byte) (ttl time.Duration, offs []int, ok bool) {
 	if len(msg) < 12 || msg[2]&0x80 == 0 || msg[2]&0x02 != 0 {
@@ -139,7 +133,7 @@ func dnsLifetime(msg []byte) (ttl time.Duration, offs []int, ok bool) {
 	if answers == 0 {
 		return dnsMinTTL, offs, true
 	}
-	return max(ttl, dnsMinTTL), offs, true
+	return ttl, offs, ttl > 0
 }
 
 func skipDNSName(msg []byte, pos int) int {
@@ -294,6 +288,9 @@ func (st *Stack) queryServer(ctx context.Context, server, remote string, query [
 			return nil
 		}
 		if resp := s.exchange(ctx, query); resp != nil {
+			if !usableDNSResponse(resp) {
+				return nil
+			}
 			if !reused {
 				st.noteOK(server, time.Since(start))
 			} else {
@@ -322,7 +319,9 @@ func (st *Stack) resolveDNS(query []byte) []byte {
 		return nil
 	}
 	domain, qtype, _ := sniff.ParseDNSQueryName(query)
-	cfg, defaultVpn := st.snapshotConfig()
+	st.mu.RLock()
+	cfg, defaultVpn, cache := st.cfg, st.defaultVpn, st.dns
+	st.mu.RUnlock()
 	useRemote, allowLocal := dnsPolicy(cfg, defaultVpn, domain)
 	useRemote = useRemote && st.eng != nil
 	if qtype == 28 && !cfg.HasIPv6 && !useRemote {
@@ -333,30 +332,34 @@ func (st *Stack) resolveDNS(query []byte) []byte {
 		scope = "r"
 	}
 	key := scope + string(query[2:])
-	cached, fresh := st.dns.get(key, query, time.Now())
+	cached, fresh := cache.get(key, query, time.Now())
 	if fresh {
 		return cached
 	}
 
-	st.dns.mu.Lock()
-	call := st.dns.calls[key]
+	cache.mu.Lock()
+	call := cache.calls[key]
 	if call == nil {
 		call = &dnsCall{done: make(chan struct{})}
-		st.dns.calls[key] = call
+		cache.calls[key] = call
 		q := append([]byte(nil), query...)
 		go func() {
 			call.resp = st.lookup(q, cfg, defaultVpn, useRemote, allowLocal)
 			if call.resp != nil {
-				st.dns.put(key, call.resp, time.Now())
-				st.recordDNSAnswer(call.resp)
+				cache.put(key, call.resp, time.Now())
+				st.mu.RLock()
+				if st.dns == cache {
+					st.recordDNSAnswer(call.resp)
+				}
+				st.mu.RUnlock()
 			}
-			st.dns.mu.Lock()
-			delete(st.dns.calls, key)
-			st.dns.mu.Unlock()
+			cache.mu.Lock()
+			delete(cache.calls, key)
+			cache.mu.Unlock()
 			close(call.done)
 		}()
 	}
-	st.dns.mu.Unlock()
+	cache.mu.Unlock()
 
 	var stale <-chan time.Time
 	if cached != nil {
@@ -491,4 +494,13 @@ func dnsPolicy(cfg Config, key, domain string) (remote, local bool) {
 	}
 	localDomain := cfg.SplitDNS && sniff.IsRussianDomain(domain)
 	return key != "" && !localDomain, localDomain || (cfg.NetworkMode == protocol.ModeNormal && (cfg.SplitDNS || key == ""))
+}
+
+// Retry upstream failures, but respect authoritative negative answers.
+func usableDNSResponse(resp []byte) bool {
+	if len(resp) < 12 || resp[2]&0x80 == 0 {
+		return false
+	}
+	code := resp[3] & 15
+	return code == 0 || code == 3
 }
