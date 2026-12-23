@@ -67,7 +67,15 @@ fun ServersScreen(vm: MainViewModel) {
             .fillMaxSize()
             .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
-        GuardianHelp("Серверы и DPI", if (subTab == 0) "Выбери фильтр или найди сервер по названию. Нажми «Проверить» рядом с ним, чтобы узнать задержку." else "Выбери стратегию DPI для сайтов. Если всё открывается, ничего менять не нужно.", settings.festiveHat)
+        GuardianHelp("Серверы и DPI", if (subTab == 0) listOf(
+            "Хочешь узнать задержку? Включи VPN и нажми «Проверить» рядом с сервером.",
+            "Ищешь сервер для Gemini? Нажми на фильтр Gemini над списком.",
+            "Помнишь только часть названия? Введи её в поиск, я отберу совпадения."
+        ) else listOf(
+            "Здесь я показываю стратегии подключения к разным сайтам.",
+            "Если сайты открываются, можешь оставить всё как есть.",
+            "Ищешь свои серверы? Нажми «Серверы» вверху."
+        ), settings.festiveHat)
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(
