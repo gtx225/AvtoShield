@@ -38,8 +38,13 @@ import ru.avtoshield.vpn.ui.theme.*
 import kotlin.math.sin
 
 @Composable
-fun GuardianHelp(topic: String, hints: List<String>, hat: Boolean) {
-    var expanded by remember { mutableStateOf(false) }
+fun GuardianHelp(
+    topic: String,
+    hints: List<String>,
+    hat: Boolean,
+    visibility: MutableState<Boolean> = remember { mutableStateOf(false) }
+) {
+    var expanded by visibility
     var turn by remember { mutableIntStateOf(0) }
     val start = remember(hints) { hints.indices.random() }
     val message = hints[(start + turn) % hints.size]

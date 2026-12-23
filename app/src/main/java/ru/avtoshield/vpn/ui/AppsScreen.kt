@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -96,6 +97,9 @@ fun AppsScreen(vm: MainViewModel, initialRoute: RouteKind? = null) {
         mutableStateOf(startingFilter)
     }
     var hideSystem by androidx.compose.runtime.saveable.rememberSaveable(initialRoute) { mutableStateOf(initialRoute == null) }
+    val help = remember { mutableStateOf(false) }
+    var followUp by remember { mutableStateOf<String?>(null) }
+    androidx.compose.runtime.LaunchedEffect(help.value) { if (!help.value) followUp = null }
     var editingApp by remember { mutableStateOf<AppRuntimeState?>(null) }
     val context = LocalContext.current
 
@@ -127,15 +131,28 @@ fun AppsScreen(vm: MainViewModel, initialRoute: RouteKind? = null) {
             .fillMaxSize()
             .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
-        GuardianHelp("Приложения (${filtered.size})", listOf(
-            "Нажми на приложение, и я покажу, как выбрать для него маршрут.",
-            "Ищешь конкретное приложение? Введи его название в строку поиска.",
-            "Слишком длинный список? Включи «Без системных», и я спрячу службы Android."
-        ), settings.festiveHat)
+        val hints = when {
+            followUp != null -> listOfNotNull(followUp)
+            appStates.isEmpty() -> listOf("Нажми «Обновить», чтобы я загрузил список приложений.")
+            filtered.isEmpty() -> listOf("Совпадений нет. Нажми «Показать все приложения» и попробуй снова.")
+            query.isNotBlank() -> listOf("Нашёл нужное приложение? Нажми на него, чтобы выбрать маршрут.",
+                "Открой строку приложения. Я объясню, что делает каждый режим.")
+            filter != "ALL" -> listOf("Нажми на приложение, чтобы изменить его маршрут. «Все» снимет фильтр.",
+                "Здесь только часть списка. Чтобы вернуться к остальным, нажми «Все».")
+            else -> listOf(
+                "Нажми на приложение, и я помогу выбрать маршрут.",
+                "Ищешь приложение? Введи название в строку поиска.",
+                "Хочешь видеть только свои правила? Выбери «С правилом».",
+                "Нажми «Через VPN», чтобы увидеть приложения с этим маршрутом.",
+                "Если приложение не загружается, открой его карточку и нажми «Проверить».",
+                "Чтобы найти системную службу, отключи фильтр «Без системных»."
+            )
+        }
+        GuardianHelp("Приложения (${filtered.size})", hints, settings.festiveHat, help)
 
         OutlinedTextField(
             value = query,
-            onValueChange = { query = it },
+            onValueChange = { followUp = null; query = it },
             placeholder = { Text("Поиск по названию или пакету") },
             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
             singleLine = true,
@@ -156,11 +173,11 @@ fun AppsScreen(vm: MainViewModel, initialRoute: RouteKind? = null) {
                 "RULES" to "С правилом",
                 "BAD" to "Проблемы"
             ).sortedByDescending { it.first == startingFilter }.forEach { (id, label) ->
-                FilterChip(selected = filter == id, onClick = { filter = id }, label = { Text(label) })
+                FilterChip(selected = filter == id, onClick = { followUp = null; filter = id }, label = { Text(label) })
             }
             FilterChip(
                 selected = hideSystem,
-                onClick = { hideSystem = !hideSystem },
+                onClick = { followUp = null; hideSystem = !hideSystem },
                 label = { Text("Без системных") }
             )
         }
@@ -236,6 +253,18 @@ fun AppsScreen(vm: MainViewModel, initialRoute: RouteKind? = null) {
     }
 
     editingApp?.let { target ->
+        val sheetHelp = remember { mutableStateOf(help.value) }
+        androidx.compose.runtime.LaunchedEffect(target.packageName) {
+            help.value = false
+            followUp = null
+        }
+        fun finish(message: String) {
+            if (sheetHelp.value) {
+                followUp = message
+                help.value = true
+            }
+            editingApp = null
+        }
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { editingApp = null },
@@ -244,19 +273,23 @@ fun AppsScreen(vm: MainViewModel, initialRoute: RouteKind? = null) {
         ) {
             AppRuleSheet(
                 app = target,
+                help = sheetHelp,
+                hat = settings.festiveHat,
                 currentRule = rules[target.packageName] ?: AppRule(target.packageName),
                 servers = servers.filter { it.supported },
                 onSave = { updated ->
                     vm.updateAppRule(updated)
-                    editingApp = null
+                    finish(if (updated.mode == AppRuleMode.BLOCK)
+                        "Выбрана блокировка. Чтобы вернуть доступ, выбери «Авто» и сохрани правило."
+                    else "Теперь открой приложение заново. Если связи нет, вернись в карточку и нажми «Проверить».")
                 },
                 onProbeNow = {
                     vm.probeSingleApp(target.packageName)
-                    editingApp = null
+                    finish("Посмотри на задержку в строке приложения. Для замера нужен включённый VPN.")
                 },
                 onResetScores = {
                     vm.resetAppScores(target.packageName)
-                    editingApp = null
+                    finish("Чтобы заново оценить маршруты, открой карточку и нажми «Проверить».")
                 }
             )
         }
@@ -351,12 +384,15 @@ private fun AppRowCard(
 @Composable
 private fun AppRuleSheet(
     app: AppRuntimeState,
+    help: androidx.compose.runtime.MutableState<Boolean>,
+    hat: Boolean,
     currentRule: AppRule,
     servers: List<ServerEntry>,
     onSave: (AppRule) -> Unit,
     onProbeNow: () -> Unit,
     onResetScores: () -> Unit
 ) {
+    var picked by remember { mutableStateOf(false) }
     var selectedMode by remember { mutableStateOf(currentRule.mode) }
     var pinnedKey by remember { mutableStateOf(currentRule.pinnedServerKey) }
 
@@ -364,9 +400,23 @@ private fun AppRuleSheet(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 10.dp)
     ) {
-        Text(app.appLabel.ifBlank { app.packageName }, fontSize = 19.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+        val validPin = servers.any { it.key == pinnedKey }
+        val step = when {
+            selectedMode == AppRuleMode.PIN_SERVER && servers.isEmpty() ->
+                listOf("Сначала добавь серверы в «Настройки → Подписки». Затем вернись сюда.")
+            selectedMode == AppRuleMode.PIN_SERVER && !validPin ->
+                listOf("Выбери сервер в списке ниже. Если он отключится, я подожду его восстановления.",
+                    "Нажми на нужный сервер ниже. После этого сможешь сохранить правило.")
+            !picked && selectedMode == AppRuleMode.AUTO -> listOf(
+                "Для обычной работы оставь «Авто». Если нужен только VPN, нажми «Авто-VPN».",
+                "Хочешь закрепить один адрес? Выбери «Свой сервер». Для автоматического выбора оставь «Авто».",
+                "Я сам подберу маршрут в режиме «Авто». Для подключения без VPN выбери «Напрямую».")
+            else -> ruleHints(selectedMode)
+        }
+        GuardianHelp(app.appLabel.ifBlank { app.packageName }, step, hat, help)
         Text(app.packageName, fontSize = 12.sp, color = TextSecondary)
         if (app.recentDomains.isNotEmpty()) {
             Spacer(Modifier.height(6.dp))
@@ -389,7 +439,7 @@ private fun AppRuleSheet(
                     rowModes.forEach { m ->
                         FilterChip(
                             selected = selectedMode == m,
-                            onClick = { selectedMode = m },
+                            onClick = { picked = true; selectedMode = m },
                             label = { Text(ruleLabel(m), maxLines = 1) },
                             modifier = Modifier.weight(1f)
                         )
@@ -436,6 +486,7 @@ private fun AppRuleSheet(
         }
         Spacer(Modifier.height(8.dp))
         Button(
+            enabled = selectedMode != AppRuleMode.PIN_SERVER || validPin,
             onClick = { onSave(currentRule.copy(mode = selectedMode, pinnedServerKey = pinnedKey)) },
             modifier = Modifier.fillMaxWidth(),
             colors = ButtonDefaults.buttonColors(containerColor = Emerald)
@@ -448,9 +499,21 @@ private fun AppRuleSheet(
 
 private fun ruleLabel(mode: AppRuleMode): String = when (mode) {
     AppRuleMode.AUTO -> "Авто (умный)"
-    AppRuleMode.FORCE_DIRECT -> "Всегда DIRECT"
+    AppRuleMode.FORCE_DIRECT -> "Напрямую"
     AppRuleMode.FORCE_DPI -> "TLS-тюнинг"
     AppRuleMode.FORCE_VPN_AUTO -> "Авто-VPN"
     AppRuleMode.PIN_SERVER -> "Свой сервер"
     AppRuleMode.BLOCK -> "Блокировать"
+}
+
+private fun ruleHints(mode: AppRuleMode): List<String> {
+    val choices = when (mode) {
+        AppRuleMode.AUTO -> listOf("Я сам подберу маршрут по сети и сервису.", "Маршрут смогу менять автоматически.")
+        AppRuleMode.FORCE_DIRECT -> listOf("Приложение будет выходить в интернет напрямую.", "Этот режим оставляет приложение без VPN.")
+        AppRuleMode.FORCE_DPI -> listOf("Попробую настроить TLS. При белых списках выберу другой маршрут.", "В обычной сети применю TLS-тюнинг.")
+        AppRuleMode.FORCE_VPN_AUTO -> listOf("Буду выбирать только VPN. Без рабочего сервера связи не будет.", "Если сервер откажет, поищу другой VPN.")
+        AppRuleMode.PIN_SERVER -> listOf("Буду использовать только отмеченный сервер.", "При сбое выбранного сервера дождусь его восстановления.")
+        AppRuleMode.BLOCK -> listOf("Пока АвтоЩит включён, я закрою приложению доступ к сети.", "В этом режиме я блокирую подключения приложения.")
+    }
+    return choices.map { "$it Нажми «Сохранить правило»." }
 }

@@ -13,8 +13,8 @@ android {
         manifestPlaceholders["appLabel"] = "@string/app_name"
         minSdk = 29
         targetSdk = 34
-        versionCode = 12
-        versionName = "0.2.6-beta"
+        versionCode = 13
+        versionName = "0.2.7-beta"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
