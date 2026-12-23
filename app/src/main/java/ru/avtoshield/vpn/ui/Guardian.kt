@@ -26,7 +26,7 @@ import kotlin.math.*
 import kotlin.random.Random
 
 @Composable
-fun Guardian(state: VpnState, hat: Boolean, toggle: () -> Unit) {
+fun Guardian(state: VpnState, hat: Boolean, restricted: Boolean, toggle: () -> Unit) {
     val haptic = LocalHapticFeedback.current
     val owner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
@@ -36,10 +36,15 @@ fun Guardian(state: VpnState, hat: Boolean, toggle: () -> Unit) {
     val clock = remember { mutableFloatStateOf(0f) }
     val awake = state != VpnState.OFF && state != VpnState.STOPPING
     val open = animateFloatAsState(if (awake) 1f else 0f, tween(440), label = "wake")
+    val alert = animateFloatAsState(
+        if (restricted && state == VpnState.ONLINE) 1f else 0f, tween(360), label = "alert"
+    )
+    val smile = remember { Animatable(0f) }
     val tint = animateColorAsState(when (state) {
         VpnState.ERROR -> Rose
         VpnState.RECOVERING -> Amber
-        VpnState.ONLINE -> Emerald
+        VpnState.ONLINE -> if (restricted) Amber else Emerald
+        VpnState.SEARCHING -> if (restricted) Amber else Indigo
         else -> Indigo
     }, tween(420), label = "rim")
     suspend fun jump() {
@@ -60,6 +65,17 @@ fun Guardian(state: VpnState, hat: Boolean, toggle: () -> Unit) {
         val old = previous
         previous = state
         if (state == VpnState.ONLINE && old == VpnState.RECOVERING) jump()
+    }
+    var wasRestricted by remember { mutableStateOf(restricted) }
+    LaunchedEffect(restricted, state) {
+        val relieved = wasRestricted && !restricted
+        wasRestricted = restricted
+        smile.snapTo(0f)
+        if (relieved && state == VpnState.ONLINE) {
+            smile.animateTo(1f, tween(160))
+            delay(650)
+            smile.animateTo(0f, tween(220))
+        }
     }
     LaunchedEffect(owner, state) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -88,7 +104,7 @@ fun Guardian(state: VpnState, hat: Boolean, toggle: () -> Unit) {
     val action = if (state.active) "Отключить VPN" else "Включить VPN"
     Canvas(Modifier.size(228.dp).semantics {
         contentDescription = action
-        stateDescription = state.title
+        stateDescription = if (restricted) "${state.title}, белые списки" else state.title
     }.clickable(
         enabled = state != VpnState.STARTING && state != VpnState.STOPPING,
         interactionSource = remember { MutableInteractionSource() }, indication = null, role = Role.Button
@@ -127,18 +143,26 @@ fun Guardian(state: VpnState, hat: Boolean, toggle: () -> Unit) {
             val gaze = when {
                 moving -> cos(t * 2.97f) * 11f
                 state == VpnState.RECOVERING -> sin(t * 4f) * 13f
-                else -> glance.value
+                else -> glance.value + alert.value * 7f * sin(t * 2.4f)
             }
             val height = open.value * lids.value * (1f + min(b * 2f, 0f)).coerceAtLeast(.02f)
             for (side in listOf(-1,1)) {
                 val x = side * 23f + gaze * open.value
                 val y = if (moving) sin(t * 2.97f) * 8f else 1.8f * breath
-                if (height < .22f) {
+                if (smile.value > .05f && state == VpnState.ONLINE) {
+                    val lift = 12f * smile.value
+                    val eye = Path().apply {
+                        moveTo(x - 11f, y + lift / 2)
+                        quadraticTo(x, y - lift, x + 11f, y + lift / 2)
+                    }
+                    drawPath(eye, ink, style = Stroke(5f, cap = StrokeCap.Round))
+                } else if (height < .22f) {
                     val lid = Path().apply { moveTo(x-11,y); quadraticTo(x,y+9,x+11,y) }
                     drawPath(lid,ink,style = Stroke(4.5f,cap=StrokeCap.Round))
                 } else {
-                    val h = height * (if (state == VpnState.RECOVERING && side == 1) 23 else 34)
-                    rotate(if (state == VpnState.ERROR) -side * 24f else 0f, Offset(x,y)) {
+                    val h = height * (if (state == VpnState.RECOVERING && side == 1) 23 else 34) *
+                        (1f - alert.value * if (side == 1) .38f else .15f)
+                    rotate(if (state == VpnState.ERROR) -side * 24f else side * 16f * alert.value, Offset(x,y)) {
                         drawRoundRect(ink,Offset(x-8,y-h/2),Size(16f,h),CornerRadius(8f))
                         if (h>17f) drawCircle(Color.White.copy(alpha=.87f),2.8f,Offset(x-2,y-h/2+6))
                     }

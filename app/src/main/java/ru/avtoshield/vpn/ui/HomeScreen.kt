@@ -109,7 +109,24 @@ fun HomeScreen(
             Spacer(Modifier.width(8.dp))
             Text("АвтоЩит", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
         }
-        Guardian(visual, settings.festiveHat, onToggleVpn)
+        val restricted = running && wl
+        if (restricted) {
+            Spacer(Modifier.height(10.dp))
+            Row(
+                Modifier.fillMaxWidth().background(AmberSoft, RoundedCornerShape(16.dp))
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Rounded.Shield, null, tint = Amber, modifier = Modifier.size(22.dp))
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    if (settings.modeOverride == ModeOverride.FORCE_WHITELIST)
+                        "Белые списки · вручную" else "Белые списки · авто",
+                    color = Amber, fontWeight = FontWeight.Bold, fontSize = 16.sp
+                )
+            }
+        }
+        Guardian(visual, settings.festiveHat, restricted, onToggleVpn)
         val hasServers = servers.any { it.supported }
         val title = visual.title(hasServers, verified)
         Text(title, fontSize = 25.sp, fontWeight = FontWeight.Bold,
@@ -119,7 +136,8 @@ fun HomeScreen(
             running && !hasServers -> "Нет доступных серверов. Проверьте подписки и правила приложений."
             running && huntStatus.isNotBlank() -> huntStatus
             running && !verified -> "Туннель запущен. Жду ответа сервера."
-            running -> "$netLabel  ·  " + if (wl) "Белый список" else "Обычная сеть"
+            restricted -> netLabel
+            running -> "$netLabel  ·  Обычная сеть"
             else -> "Нажмите на круг, чтобы подключиться"
         }, color = TextSecondary, fontSize = 14.sp, textAlign = TextAlign.Center)
         if (issue.isNotBlank()) Text(issue, color = Rose)
