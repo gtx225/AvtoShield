@@ -197,7 +197,8 @@ object SeedRules {
 
     fun prefersGeminiServers(pkg: String): Boolean {
         val name = pkg.lowercase()
-        return name == NOTEBOOK_LM || name.contains("bard") || name.contains("gemini")
+        return name == NOTEBOOK_LM || name == "com.google.android.googlequicksearchbox" ||
+            name.contains("bard") || name.contains("gemini")
     }
 
     fun isGeminiDomain(domain: String): Boolean {
@@ -262,7 +263,7 @@ object SeedRules {
             p == NOTEBOOK_LM -> return listOf(
                 ServiceProbeSpec("https://notebooklm.google.com/", readBody = true, checkGeoBlock = true)
             )
-            p == "com.google.android.apps.bard" || p.contains("gemini") -> return listOf(
+            prefersGeminiServers(p) -> return listOf(
                 ServiceProbeSpec("https://gemini.google.com/app", readBody = true, checkGeoBlock = true),
                 ServiceProbeSpec("https://daily-cloudcode-pa.googleapis.com/", readBody = true, checkGeoBlock = true)
             )

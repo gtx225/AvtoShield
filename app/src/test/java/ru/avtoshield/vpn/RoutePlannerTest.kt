@@ -53,6 +53,21 @@ class RoutePlannerTest {
     }
 
     @Test
+    fun googleSearchboxUsesGeminiVpnWhenDomainIsUnknownAndHonorsManualRules() {
+        val planner = RoutePlanner(ScoreMatrix(), DpiStrategyManager())
+        val google = "com.google.android.googlequicksearchbox"
+        fun pick(domain: String = "", rule: AppRule? = null) = planner.decide(
+            google, domain, "142.250.2.2", 443, "tcp", NetworkMode.NORMAL, "wifi", rule, allServers
+        )
+        assertEquals(RouteKind.VPN, pick().kind)
+        assertEquals("s2", pick().serverKey)
+        assertEquals(RouteKind.VPN, pick(rule = AppRule(google, AppRuleMode.FORCE_VPN_AUTO)).kind)
+        assertEquals("s2", pick(rule = AppRule(google, AppRuleMode.FORCE_VPN_AUTO)).serverKey)
+        assertEquals(RouteKind.DIRECT, pick(rule = AppRule(google, AppRuleMode.FORCE_DIRECT)).kind)
+        assertEquals(RouteKind.BLOCK, pick(rule = AppRule(google, AppRuleMode.BLOCK)).kind)
+    }
+
+    @Test
     fun `always bypasses LAN and Tailscale`() {
         val planner = RoutePlanner(ScoreMatrix(), DpiStrategyManager())
         assertEquals(

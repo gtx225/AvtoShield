@@ -2,7 +2,7 @@
 
 **АвтоЩит** выбирает способ подключения для каждого приложения. Например, банк может работать напрямую, мессенджер — через VPN, а браузер — менять маршрут в зависимости от сайта. Вы можете доверить выбор автоматике или задать свои правила.
 
-**[Скачать APK · v0.2.0-beta](https://github.com/gtx225/AvtoShield/releases/download/v0.2.0-beta/AvtoShield-v0.2.0-beta-arm64.apk)**　·　[Что изменилось](https://github.com/gtx225/AvtoShield/releases/tag/v0.2.0-beta)　·　[Все версии](https://github.com/gtx225/AvtoShield/releases)
+**[Скачать APK · v0.2.3-beta](https://github.com/gtx225/AvtoShield/releases/download/v0.2.3-beta/AvtoShield-v0.2.3-beta-arm64.apk)**　·　[Что изменилось](https://github.com/gtx225/AvtoShield/releases/tag/v0.2.3-beta)　·　[Все версии](https://github.com/gtx225/AvtoShield/releases)
 
 Android 10 и новее · ARM64 · Предварительная сборка · Для обычного режима root не нужен
 
@@ -27,12 +27,13 @@ Android 10 и новее · ARM64 · Предварительная сборка
 
 В расширенных настройках доступен **TLS-тюнинг**. В обычной сети он меняет способ установления прямого соединения. Если приложению всегда требуется VPN, выберите **Авто-VPN**.
 
-## Что нового в v0.2.0-beta
+## Что нового в v0.2.3-beta
 
-- **Ядро на Rust (`core-rs`).** Перенесено из [Shield AI](https://github.com/qOrionx/Shield-AI) (спасибо [@qOrionx](https://github.com/qOrionx)!): оптимизированная ARM64-сборка `~13 МБ` вместо `~75 МБ`, без root-помощника, заметно ниже расход RAM и CPU.
-- **IPv6 и DNS.** На сетях без глобального IPv6 DNS больше не возвращает `AAAA`-записи для проксируемых доменов — исправлены сбои `TLS error (exit 35)` при обращении к dual-stack сайтам (например, `youtube.com`).
-- **Белые списки и главный экран.** Янтарная плашка над персонажем, параллельные настороженные глаза, анимация облегчения при возврате в обычный режим; переключатель «Авто / Обычный / БС» перенесён выше статистики маршрутов, подсказка обновляется по выбранному режиму.
-- **Воспроизводимая сборка Go.** Исходники `core-go` сохранены в репозитории для сравнения и отката.
+- **Gemini и NotebookLM.** АвтоЩит отдаёт приоритет профилям с меткой Gemini. В разделе «Серверы» рядом с фильтром видно их количество.
+- **Приложение Google.** На некоторых телефонах оно обрабатывает запросы Gemini. В режиме «Авто» приложение Google теперь использует те же предпочтения VPN, даже когда домен неизвестен. Это касается и обычного поиска Google. Ручные правила имеют приоритет.
+- **Сетевое ядро на Rust.** Сборка для ARM64 занимает около 13 МБ. Ядро адаптировано из [Shield AI](https://github.com/qOrionx/Shield-AI) от [@qOrionx](https://github.com/qOrionx).
+- **DNS.** В сети без глобального IPv6 встроенный DNS пропускает только IPv4-адреса сайтов. Это устранило наблюдавшийся на Vivo сбой подключения к YouTube.
+- **Белые списки.** Янтарная плашка показывает, включён ли режим автоматически или вручную. Переключатель режимов расположен над статистикой маршрутов.
 
 ### Из v0.1.4-alpha
 
@@ -66,18 +67,16 @@ Android 10 и новее · ARM64 · Предварительная сборка
 
 ## Сборка из исходников
 
-Для повторения опубликованной сборки выберите тег [v0.1.4-alpha](https://github.com/gtx225/AvtoShield/tree/v0.1.4-alpha). Использовались Linux, Android SDK 37, NDK r26d и Go 1.27.5. Укажите путь к SDK в `local.properties`. Если NDK находится в другом каталоге, задайте `ANDROID_NDK_HOME`.
+Для сборки нужны JDK 17 или новее, Android SDK 37, NDK r26d и Rust с целью `aarch64-linux-android`. Задайте путь к SDK в `local.properties`, а при нестандартном расположении NDK задайте `ANDROID_NDK_HOME`.
 
 ```bash
-git clone --branch v0.1.4-alpha https://github.com/gtx225/AvtoShield.git
+git clone --branch v0.2.3-beta https://github.com/gtx225/AvtoShield.git
 cd AvtoShield
-bash core-go/build_android.sh
-(cd core-go && go test -race -ldflags=-checklinkname=0 ./...)
+./core-rs/build_android.sh
+cargo test --locked --manifest-path core-rs/Cargo.toml
 ./gradlew testDebugUnitTest lintDebug assembleDebug
 ```
 
-APK появится в `app/build/outputs/apk/debug/`. Чтобы установить тестовую копию рядом с основной, выполните `./gradlew -PexperimentalApp assembleDebug`. У копии отдельное хранилище. Подписки нужно добавить заново.
-
-Интерфейс написан на Kotlin и Jetpack Compose. Сетевое ядро использует Go, [gVisor](https://github.com/SagerNet/gvisor), [Xray-core](https://github.com/XTLS/Xray-core) и [WireGuard](https://github.com/WireGuard/wireguard-go). Внешний компонент nfqws в APK не входит.
+Скрипт загружает закреплённую ревизию [xray-rust](https://github.com/aimalygin/xray-rust) и применяет патч проекта. Тестовый APK появится в `app/build/outputs/apk/debug/`. Для установки рядом с основной версией используйте `./gradlew -PexperimentalApp assembleDebug`. У копии отдельное хранилище.
 
 Код АвтоЩита распространяется по [лицензии MIT](LICENSE). Зависимости сохраняют собственные лицензии.
