@@ -51,7 +51,7 @@ class AvtoShieldVpnService : VpnService(), GoCoreNative.HostCallbacks {
         private const val NOTIF_ID = 1001
         private const val TUN_IPV4 = "10.111.0.1"
         private const val TUN_DNS_V4 = "10.111.0.2" // the same address is known to the core (stack.go)
-        private const val TUN_MTU = 1500
+        private const val TUN_MTU = 9000
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

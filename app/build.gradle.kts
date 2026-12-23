@@ -13,8 +13,8 @@ android {
         manifestPlaceholders["appLabel"] = "@string/app_name"
         minSdk = 29
         targetSdk = 34
-        versionCode = 5
-        versionName = "0.1.4-alpha"
+        versionCode = 6
+        versionName = "0.2.0-beta"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -23,7 +23,10 @@ android {
 
     buildTypes {
         debug {
-            if (providers.gradleProperty("experimentalApp").isPresent) {
+            if (providers.gradleProperty("betaTestApp").isPresent) {
+                applicationIdSuffix = ".betatest"
+                manifestPlaceholders["appLabel"] = "АвтоЩит 0.2 Тест"
+            } else if (providers.gradleProperty("experimentalApp").isPresent) {
                 applicationIdSuffix = ".experimental"
                 manifestPlaceholders["appLabel"] = "АвтоЩит Experimental"
             } else if (providers.gradleProperty("previewApp").isPresent) {
@@ -32,7 +35,14 @@ android {
             }
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            if (providers.gradleProperty("betaTestApp").isPresent) {
+                applicationIdSuffix = ".betatest"
+                manifestPlaceholders["appLabel"] = "АвтоЩит 0.2 Тест"
+                signingConfig = signingConfigs.getByName("debug")
+            } else if (providers.gradleProperty("debugSignedRelease").isPresent) {
+                signingConfig = signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
