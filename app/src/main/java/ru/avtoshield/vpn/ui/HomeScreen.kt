@@ -162,22 +162,7 @@ fun HomeScreen(
                 }
             }
         }
-        Spacer(Modifier.height(20.dp))
-        Text(if (running) "Маршруты приложений" else "План маршрутизации", Modifier.fillMaxWidth(), fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(10.dp))
-
-        // Route summary cards
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            StatCard(Modifier.weight(1f), "Напрямую", "$directCount", Emerald)
-            StatCard(Modifier.weight(1f), "TLS", "$dpiCount", Amber)
-            StatCard(Modifier.weight(1f), "Через VPN", "$vpnCount", Indigo)
-        }
-
-        Spacer(Modifier.height(16.dp))
-
+        Spacer(Modifier.height(12.dp))
         // Mode override selector
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -186,13 +171,6 @@ fun HomeScreen(
         ) {
             Column(modifier = Modifier.padding(14.dp)) {
                 Text("Режим сети", fontWeight = FontWeight.SemiBold, color = TextPrimary)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "В режиме «Авто» АвтоЩит сам определяет, когда сеть пропускает только сайты из белого списка (БС).",
-                    fontSize = 12.sp,
-                    color = TextSecondary
-                )
-                Spacer(Modifier.height(10.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -224,7 +202,30 @@ fun HomeScreen(
                         )
                     }
                 }
+                Text(
+                    when (settings.modeOverride) {
+                        ModeOverride.AUTO -> "АвтоЩит сам определяет, действуют ли белые списки."
+                        ModeOverride.FORCE_NORMAL -> "Выбран обычный режим. Автопереключение отключено."
+                        ModeOverride.FORCE_WHITELIST -> "Режим белых списков включён вручную."
+                    },
+                    fontSize = 12.sp,
+                    color = TextSecondary
+                )
             }
+        }
+
+        Spacer(Modifier.height(20.dp))
+        Text(if (running) "Маршруты приложений" else "План маршрутизации", Modifier.fillMaxWidth(), fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(10.dp))
+
+        // Route summary cards
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            StatCard(Modifier.weight(1f), "Напрямую", "$directCount", Emerald)
+            StatCard(Modifier.weight(1f), "TLS", "$dpiCount", Amber)
+            StatCard(Modifier.weight(1f), "Через VPN", "$vpnCount", Indigo)
         }
 
         Spacer(Modifier.height(14.dp))
@@ -263,6 +264,7 @@ fun HomeScreen(
                 modifier = Modifier.fillMaxWidth()
             )
         }
+        Spacer(Modifier.height(32.dp))
     }
 }
 

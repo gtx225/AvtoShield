@@ -143,7 +143,7 @@ fun Guardian(state: VpnState, hat: Boolean, restricted: Boolean, toggle: () -> U
             val gaze = when {
                 moving -> cos(t * 2.97f) * 11f
                 state == VpnState.RECOVERING -> sin(t * 4f) * 13f
-                else -> glance.value + alert.value * 7f * sin(t * 2.4f)
+                else -> glance.value * (1f - alert.value) + alert.value * 3f * sin(t * 1.6f)
             }
             val height = open.value * lids.value * (1f + min(b * 2f, 0f)).coerceAtLeast(.02f)
             for (side in listOf(-1,1)) {
@@ -161,8 +161,8 @@ fun Guardian(state: VpnState, hat: Boolean, restricted: Boolean, toggle: () -> U
                     drawPath(lid,ink,style = Stroke(4.5f,cap=StrokeCap.Round))
                 } else {
                     val h = height * (if (state == VpnState.RECOVERING && side == 1) 23 else 34) *
-                        (1f - alert.value * if (side == 1) .38f else .15f)
-                    rotate(if (state == VpnState.ERROR) -side * 24f else side * 16f * alert.value, Offset(x,y)) {
+                        (1f - .22f * alert.value)
+                    rotate(if (state == VpnState.ERROR) -side * 24f else 0f, Offset(x,y)) {
                         drawRoundRect(ink,Offset(x-8,y-h/2),Size(16f,h),CornerRadius(8f))
                         if (h>17f) drawCircle(Color.White.copy(alpha=.87f),2.8f,Offset(x-2,y-h/2+6))
                     }
