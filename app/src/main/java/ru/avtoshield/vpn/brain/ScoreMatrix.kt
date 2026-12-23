@@ -110,7 +110,7 @@ class ScoreMatrix(
         if (usable.isEmpty()) return null
         // Among hundreds of servers most may be unreachable: stay within those known to work right now.
         val live = usable.filter { health.isLive(it.key, nowMs) }
-        val isGemini = preferGeminiTag || pkg.lowercase().contains("bard") || pkg.lowercase().contains("gemini")
+        val isGemini = preferGeminiTag || SeedRules.prefersGeminiServers(pkg)
         // A successful generic probe says nothing about Gemini availability.
         val preferred = if (isGemini) usable.filter {
             ServerTag.GEMINI in it.tags && it.subscriptionId !in expired &&

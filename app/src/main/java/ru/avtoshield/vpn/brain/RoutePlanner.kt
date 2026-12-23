@@ -138,7 +138,7 @@ class RoutePlanner(
         if (isGeminiDomain || isGeoSensitiveDomain || isBlockedDomain || profile == SeedRules.AppProfile.GEO_SENSITIVE) {
             return pickVpnOrDirect(
                 pkg, servers, whitelist = false,
-                preferGeminiTag = isGeminiDomain || pkg.lowercase().contains("bard") || pkg.lowercase().contains("gemini"),
+                preferGeminiTag = isGeminiDomain || SeedRules.prefersGeminiServers(pkg),
                 nowMs = nowMs
             )
         }

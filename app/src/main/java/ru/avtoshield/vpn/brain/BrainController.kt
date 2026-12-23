@@ -860,7 +860,7 @@ class BrainController(
         val isGeoSensitive = profile == SeedRules.AppProfile.GEO_SENSITIVE
         val isDynamicProbe = probe.url != "https://connectivitycheck.gstatic.com/generate_204" &&
             profile == SeedRules.AppProfile.GENERAL
-        val preferGeminiTag = pkg.lowercase().contains("bard") || pkg.lowercase().contains("gemini")
+        val preferGeminiTag = SeedRules.prefersGeminiServers(pkg)
 
         // Step 1: Test DIRECT (skip when escalating straight to VPN, benched, or for geo-sensitive apps)
         // With whitelists on, a foreign app cannot work directly: do not waste seconds on a certain timeout.
@@ -1029,7 +1029,7 @@ class BrainController(
                         .filter {
                             val isSys = appIsSystem[it.packageName] ?: it.isSystem
                             val pkg = it.packageName
-                            !isSys || pkg == "com.google.android.apps.bard" || pkg == "com.google.android.youtube"
+                            !isSys || SeedRules.prefersGeminiServers(pkg) || pkg == "com.google.android.youtube"
                         }
                         .filterNot { it.packageName == "com.google.android.gsf" }
                         .sortedByDescending { it.lastActiveMs }

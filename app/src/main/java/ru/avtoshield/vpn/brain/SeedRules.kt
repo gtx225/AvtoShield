@@ -91,7 +91,6 @@ object SeedRules {
 
     private val geoSensitivePackages = setOf(
         "com.google.android.apps.bard",     // Gemini
-        "com.google.android.apps.labs.language.tailwind", // NotebookLM
         "com.openai.chatgpt",
         "com.openai.sora",
         "com.anthropic.claude",
@@ -158,7 +157,7 @@ object SeedRules {
                 p.startsWith("ru.yandex.") || (p.startsWith("com.yandex.") && p != "com.yandex.browser") ||
                 p.startsWith("com.vk.") || isRussianName(p) -> AppProfile.RU_DIRECT
             p in dpiPackages -> AppProfile.DPI_PREFERRED
-            p in geoSensitivePackages || p.contains("gemini") || p.contains("bard") -> AppProfile.GEO_SENSITIVE
+            p in geoSensitivePackages || prefersGeminiServers(p) -> AppProfile.GEO_SENSITIVE
             else -> AppProfile.GENERAL
         }
     }
@@ -192,6 +191,13 @@ object SeedRules {
     fun isDpiDomain(domain: String): Boolean {
         val d = domain.lowercase().trimEnd('.')
         return dpiDomains.any { d == it || d.endsWith(".$it") }
+    }
+
+    private const val NOTEBOOK_LM = "com.google.android.apps.labs.language.tailwind"
+
+    fun prefersGeminiServers(pkg: String): Boolean {
+        val name = pkg.lowercase()
+        return name == NOTEBOOK_LM || name.contains("bard") || name.contains("gemini")
     }
 
     fun isGeminiDomain(domain: String): Boolean {
@@ -253,6 +259,9 @@ object SeedRules {
     fun defaultProbesForPackage(pkg: String, recentDomains: List<String> = emptyList()): List<ServiceProbeSpec> {
         val p = pkg.lowercase()
         when {
+            p == NOTEBOOK_LM -> return listOf(
+                ServiceProbeSpec("https://notebooklm.google.com/", readBody = true, checkGeoBlock = true)
+            )
             p == "com.google.android.apps.bard" || p.contains("gemini") -> return listOf(
                 ServiceProbeSpec("https://gemini.google.com/app", readBody = true, checkGeoBlock = true),
                 ServiceProbeSpec("https://daily-cloudcode-pa.googleapis.com/", readBody = true, checkGeoBlock = true)

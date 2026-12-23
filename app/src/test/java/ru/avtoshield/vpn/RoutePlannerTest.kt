@@ -21,6 +21,19 @@ class RoutePlannerTest {
     private val allServers = listOf(srvNormal, srvGemini, srvWl)
 
     @Test
+    fun notebookLmPrefersGeminiEvenWithoutDomain() {
+        val matrix = ScoreMatrix()
+        matrix.health.ok("s1", 10)
+        val planner = RoutePlanner(matrix, DpiStrategyManager())
+        for (mode in listOf(NetworkMode.NORMAL, NetworkMode.WHITELIST)) {
+            val route = planner.decide("com.google.android.apps.labs.language.tailwind", "",
+                "142.250.2.2", 443, "tcp", mode, "wifi", null, allServers)
+            assertEquals(RouteKind.VPN, route.kind)
+            assertEquals("s2", route.serverKey)
+        }
+    }
+
+    @Test
     fun geminiSurvivesGenericDiscoveryAndFallsBackOnFailure() {
         val matrix = ScoreMatrix()
         val planner = RoutePlanner(matrix, DpiStrategyManager())
