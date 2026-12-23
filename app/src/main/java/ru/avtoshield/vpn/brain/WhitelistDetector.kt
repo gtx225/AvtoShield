@@ -61,7 +61,7 @@ class WhitelistDetector(
                     DetectionResult(
                         NetworkMode.WHITELIST,
                         changed = false,
-                        reason = "БС активны (RU ${sample.ruOkCount}/${sample.ruTotal}, зарубеж ${sample.globalOkCount}/${sample.globalTotal})"
+                        reason = "БС активны (российские сайты ${sample.ruOkCount}/${sample.ruTotal}, зарубеж ${sample.globalOkCount}/${sample.globalTotal})"
                     )
                 } else if (wlStreak >= effEnter) {
                     currentDetectedMode = NetworkMode.WHITELIST
@@ -86,7 +86,7 @@ class WhitelistDetector(
                     DetectionResult(
                         NetworkMode.NORMAL,
                         changed = false,
-                        reason = "обычная сеть (global ${sample.globalOkCount}/${sample.globalTotal}, RU ${sample.ruOkCount}/${sample.ruTotal})"
+                        reason = "обычная сеть (зарубежные сайты ${sample.globalOkCount}/${sample.globalTotal}, российские сайты ${sample.ruOkCount}/${sample.ruTotal})"
                     )
                 } else if (normalStreak >= effExit) {
                     currentDetectedMode = NetworkMode.NORMAL

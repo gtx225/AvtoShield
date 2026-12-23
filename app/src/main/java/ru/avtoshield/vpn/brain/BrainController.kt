@@ -737,12 +737,14 @@ class BrainController(
         var reason: String? = null
         try {
             val key = defaultVpnKey
+            fun stillCurrent() = vpnRunning.value && network == _networkId.value &&
+                mode == _networkMode.value && defaultVpnKey == key
             val now = System.currentTimeMillis()
             val traffic = if (key.isBlank()) null else backend.lastAnswerMs(key)
             if (!suspicious && health.isLive(key) &&
                 (traffic != null && traffic < IDLE_CHECK_MS || now - lastDefaultProbeMs < IDLE_CHECK_MS)
             ) {
-                refreshStandby(key)
+                refreshStandby(key, ::stillCurrent)
                 return
             }
             lastDefaultProbeMs = now
@@ -757,7 +759,11 @@ class BrainController(
                 else -> coroutineScope {
                     val other = async(Dispatchers.IO) { probeServer(first.key, wait) }
                     probeServer(key, wait) ?: run {
-                        spareAlive = other.await()?.also { health.ok(first.key, it.openMs, it.pingMs) } != null
+                        val timing = other.await()
+                        if (timing != null && stillCurrent()) {
+                            health.ok(first.key, timing.openMs, timing.pingMs)
+                            spareAlive = true
+                        }
                         if (spareAlive) null else probeServer(key, wait)
                     }
                 }
@@ -772,7 +778,10 @@ class BrainController(
                 val spare = health.standby(_servers.value, key, count = 4)
                 for (s in spare) {
                     val known = health.latency(s.key)?.takeIf { spareAlive && s.key == first?.key }
-                    val lat = known ?: probeServer(s.key)?.also { health.ok(s.key, it.openMs, it.pingMs) }?.openMs
+                    val timing = if (known == null) probeServer(s.key) else null
+                    if (!stillCurrent()) return
+                    if (timing != null) health.ok(s.key, timing.openMs, timing.pingMs)
+                    val lat = known ?: timing?.openMs
                     if (lat == null) { markDead(s.key); continue }
                     val kind = if (ServerTag.BRIDGE in s.tags) "мост" else "запасной сервер"
                     log("SWITCH", "Сервер перестал отвечать, включён $kind ($lat мс)")
@@ -791,9 +800,10 @@ class BrainController(
     }
 
     /** Re-checks at most one spare per call, and only when its last check is getting old. */
-    private fun refreshStandby(current: String) {
+    private fun refreshStandby(current: String, stillCurrent: () -> Boolean) {
         val old = health.standby(_servers.value, current).firstOrNull { health.age(it.key) > STANDBY_CHECK_MS } ?: return
         val lat = probeServer(old.key)
+        if (!stillCurrent()) return
         if (lat != null) health.ok(old.key, lat.openMs, lat.pingMs) else { markDead(old.key); useLiveServers() }
     }
 

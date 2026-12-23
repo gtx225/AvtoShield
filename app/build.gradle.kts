@@ -13,8 +13,8 @@ android {
         manifestPlaceholders["appLabel"] = "@string/app_name"
         minSdk = 29
         targetSdk = 34
-        versionCode = 4
-        versionName = "0.1.3-alpha"
+        versionCode = 5
+        versionName = "0.1.4-alpha"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -25,7 +25,6 @@ android {
         debug {
             if (providers.gradleProperty("experimentalApp").isPresent) {
                 applicationIdSuffix = ".experimental"
-                versionNameSuffix = "-vivo.1"
                 manifestPlaceholders["appLabel"] = "АвтоЩит Experimental"
             } else if (providers.gradleProperty("previewApp").isPresent) {
                 applicationIdSuffix = ".preview"
