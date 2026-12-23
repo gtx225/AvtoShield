@@ -110,8 +110,14 @@ class ScoreMatrix(
         if (usable.isEmpty()) return null
         // Among hundreds of servers most may be unreachable: stay within those known to work right now.
         val live = usable.filter { health.isLive(it.key, nowMs) }
-        val supported = live.ifEmpty { usable }
         val isGemini = preferGeminiTag || pkg.lowercase().contains("bard") || pkg.lowercase().contains("gemini")
+        // A successful generic probe says nothing about Gemini availability.
+        val preferred = if (isGemini) usable.filter {
+            ServerTag.GEMINI in it.tags && it.subscriptionId !in expired &&
+                !health.isDead(it.key, nowMs) && (matrix[pkg]?.get(it.key)?.badUntilMs ?: 0L) <= nowMs
+        } else emptyList()
+        val supported = if (preferred.isEmpty()) live.ifEmpty { usable }
+            else preferred.filter { health.isLive(it.key, nowMs) }.ifEmpty { preferred }
         val isYoutube = pkg.lowercase().contains("youtube")
 
         fun rank(s: ServerEntry): Double {

@@ -21,6 +21,25 @@ class RoutePlannerTest {
     private val allServers = listOf(srvNormal, srvGemini, srvWl)
 
     @Test
+    fun geminiSurvivesGenericDiscoveryAndFallsBackOnFailure() {
+        val matrix = ScoreMatrix()
+        val planner = RoutePlanner(matrix, DpiStrategyManager())
+        matrix.health.ok("s1", 10)
+        val google = "com.google.android.googlequicksearchbox"
+        fun pick(domain: String) = planner.decide(google, domain, "142.250.2.2", 443,
+            "tcp", NetworkMode.NORMAL, "wifi", null, allServers).serverKey
+        val backend = "robinfrontend-pa.googleapis.com"
+        assertEquals("s2", pick(backend))
+        assertEquals("s1", matrix.bestServer("other", allServers, false)?.key)
+        matrix.health.fail("s2")
+        assertEquals("s1", pick(backend))
+        matrix.health.ok("s2", 500)
+        assertEquals("s2", pick(backend))
+        matrix.penalize(google, "s2", "failure")
+        assertEquals("s1", pick(backend))
+    }
+
+    @Test
     fun `always bypasses LAN and Tailscale`() {
         val planner = RoutePlanner(ScoreMatrix(), DpiStrategyManager())
         assertEquals(

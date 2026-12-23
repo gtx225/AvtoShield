@@ -90,9 +90,10 @@ fun ServersScreen(vm: MainViewModel) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 FilterChip(selected = tagFilter == null, onClick = { tagFilter = null }, label = { Text("Все") })
+                val geminiCount = remember(servers) { servers.count { ServerTag.GEMINI in it.tags } }
+                FilterChip(selected = tagFilter == ServerTag.GEMINI, onClick = { tagFilter = ServerTag.GEMINI }, label = { Text("Gemini ($geminiCount)") })
                 FilterChip(selected = tagFilter == ServerTag.WHITELIST, onClick = { tagFilter = ServerTag.WHITELIST }, label = { Text("БС") })
                 FilterChip(selected = tagFilter == ServerTag.BRIDGE, onClick = { tagFilter = ServerTag.BRIDGE }, label = { Text("Мосты") })
-                FilterChip(selected = tagFilter == ServerTag.GEMINI, onClick = { tagFilter = ServerTag.GEMINI }, label = { Text("Gemini") })
                 FilterChip(selected = tagFilter == ServerTag.YOUTUBE, onClick = { tagFilter = ServerTag.YOUTUBE }, label = { Text("YouTube") })
                 FilterChip(selected = tagFilter == ServerTag.AUTO, onClick = { tagFilter = ServerTag.AUTO }, label = { Text("Авто") })
             }

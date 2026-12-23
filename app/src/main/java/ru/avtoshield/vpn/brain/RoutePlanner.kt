@@ -104,7 +104,7 @@ class RoutePlanner(
                 }
                 AppRuleMode.FORCE_VPN_AUTO -> {
                     val isDpiApp = SeedRules.classifyPackage(pkg) == SeedRules.AppProfile.DPI_PREFERRED || SeedRules.isDpiDomain(domain)
-                    return pickVpnOrDirect(pkg, servers, whitelist, dropQuic = isDpiApp, nowMs = nowMs)
+                    return pickVpnOrDirect(pkg, servers, whitelist, preferGeminiTag = SeedRules.isGeminiDomain(domain), dropQuic = isDpiApp, nowMs = nowMs)
                         .let { if (it.kind == RouteKind.VPN) it else RouteDecision(RouteKind.BLOCK) }
                 }
                 AppRuleMode.AUTO -> Unit
