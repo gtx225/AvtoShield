@@ -127,10 +127,7 @@ fun AppsScreen(vm: MainViewModel, initialRoute: RouteKind? = null) {
             .fillMaxSize()
             .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("Приложения (${filtered.size})", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextPrimary, modifier = Modifier.weight(1f))
-            GuardianHelp("Приложения", "Нажмите на приложение, чтобы выбрать маршрут. Включите «Без системных», чтобы скрыть службы Android. Фильтр «Все» снимает ограничение по маршруту.", settings.festiveHat)
-        }
+        GuardianHelp("Приложения (${filtered.size})", "Тапни приложение, чтобы выбрать маршрут. Включи «Без системных», чтобы спрятать службы Android, или выбери «Все», чтобы показать все приложения.", settings.festiveHat)
 
         OutlinedTextField(
             value = query,
