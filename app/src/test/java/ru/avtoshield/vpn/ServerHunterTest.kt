@@ -81,7 +81,7 @@ class ServerHunterTest {
     }
 
     @Test
-    fun `bridge is the first spare and spares never share an address`() {
+    fun `standby prefers distinct addresses and falls back to the same address`() {
         val cur = srv("cur", "🇨🇭 LTE 1", "a"); val same = srv("same", "🇳🇱 LTE 2", "a")
         val fast = srv("fast", "🇩🇪 LTE 3", "b"); val bridge = srv("bridge", "🇪🇪 Эстония (Мост)", "c")
         assertTrue(ServerTag.BRIDGE in bridge.tags && ServerTag.BRIDGE !in srv("x", "Мостар", "z").tags)
@@ -90,6 +90,10 @@ class ServerHunterTest {
         assertEquals(listOf("bridge", "fast"), h.standby(listOf(cur, same, fast, bridge), "cur").map { it.key })
         h.fail("bridge")
         assertEquals(listOf("fast"), h.standby(listOf(cur, same, fast, bridge), "cur").map { it.key })
+        h.fail("fast")
+        assertEquals(listOf("same"), h.standby(listOf(cur, same, fast, bridge), "cur").map { it.key })
+        h.fail("same")
+        assertTrue(h.standby(listOf(cur, same, fast, bridge), "cur").isEmpty())
     }
 
     @Test

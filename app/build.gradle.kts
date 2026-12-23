@@ -25,6 +25,7 @@ android {
         debug {
             if (providers.gradleProperty("experimentalApp").isPresent) {
                 applicationIdSuffix = ".experimental"
+                versionNameSuffix = "-vivo.1"
                 manifestPlaceholders["appLabel"] = "АвтоЩит Experimental"
             } else if (providers.gradleProperty("previewApp").isPresent) {
                 applicationIdSuffix = ".preview"
