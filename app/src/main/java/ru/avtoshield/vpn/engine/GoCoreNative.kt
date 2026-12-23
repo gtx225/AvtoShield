@@ -21,7 +21,7 @@ import ru.avtoshield.vpn.model.RouteKind
 import ru.avtoshield.vpn.model.TelemetryEvent
 
 /**
- * JNI bridge to the in-process Go c-shared engine (libavtoshield.so + libavtoshield_jni.so).
+ * JNI bridge to the in-process Rust core (core-rs) (libavtoshield.so + libavtoshield_jni.so).
  */
 class GoCoreNative : ProxyEngineBackend {
 
@@ -108,7 +108,7 @@ class GoCoreNative : ProxyEngineBackend {
             if (ok) {
                 Result.success(obj["data"])
             } else {
-                Result.failure(RuntimeException(obj["error"]?.jsonPrimitive?.contentOrNull ?: "Go core error"))
+                Result.failure(RuntimeException(obj["error"]?.jsonPrimitive?.contentOrNull ?: "core error"))
             }
         } catch (e: Throwable) {
             Result.failure(e)
@@ -122,6 +122,18 @@ class GoCoreNative : ProxyEngineBackend {
     override fun stopEngine() {
         exec("stop_engine")
     }
+
+    override fun leadServer(key: String, outboundJson: String): Boolean {
+        val outbound = runCatching { json.parseToJsonElement(outboundJson) }.getOrNull() ?: return false
+        val data = exec("lead_server", buildJsonObject { put("key", key); put("outbound", outbound) }).getOrNull()
+        return data?.jsonObject?.get("led")?.jsonPrimitive?.booleanOrNull == true
+    }
+
+    override fun wayOf(key: String): String? =
+        exec("way", buildJsonObject { put("key", key) }).getOrNull()?.jsonObject?.get("way")?.jsonPrimitive?.contentOrNull
+
+    override fun passesQuic(key: String): Boolean =
+        exec("quic_passes", buildJsonObject { put("key", key) }).getOrNull()?.jsonObject?.get("passes")?.jsonPrimitive?.booleanOrNull == true
 
     override fun upsertServer(key: String, outboundJson: String): Result<Unit> {
         val obElem = try {
@@ -158,6 +170,9 @@ class GoCoreNative : ProxyEngineBackend {
         defaultVpnKey: String,
         splitDns: Boolean,
         hasIpv6: Boolean,
+        rootMode: Boolean,
+        ownHosts: List<String>,
+        quic: Boolean
     ): Result<Unit> {
         val payload = buildJsonObject {
             put("tunFd", tunFd)
@@ -169,6 +184,9 @@ class GoCoreNative : ProxyEngineBackend {
             put("mode", mode.name)
             put("defaultVpnKey", defaultVpnKey)
             put("hasIpv6", hasIpv6)
+            put("rootMode", rootMode)
+            put("ownHosts", json.encodeToJsonElement(ownHosts))
+            put("quic", quic)
         }
         return exec("start_tun", payload).map { }
     }
@@ -183,6 +201,10 @@ class GoCoreNative : ProxyEngineBackend {
         hasIpv6: Boolean?,
         standby: List<String>,
         dropped: List<String>,
+        ownHosts: List<String>,
+        quic: Boolean,
+        quiet: String,
+        awake: Boolean
     ) {
         val payload = buildJsonObject {
             put("splitDns", splitDns)
@@ -194,6 +216,10 @@ class GoCoreNative : ProxyEngineBackend {
             if (hasIpv6 != null) put("hasIpv6", hasIpv6)
             put("standby", json.encodeToJsonElement(standby))
             put("dropped", json.encodeToJsonElement(dropped))
+            put("ownHosts", json.encodeToJsonElement(ownHosts))
+            put("quic", quic)
+            put("quiet", quiet)
+            put("awake", awake)
         }
         exec("update_tun", payload)
     }

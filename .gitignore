@@ -29,3 +29,6 @@ core-go/*.h
 *.iml
 .DS_Store
 *~
+
+core-rs/engine/
+core-rs/target/
