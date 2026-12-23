@@ -107,8 +107,14 @@ fun SettingsLogScreen(vm: MainViewModel) {
             .fillMaxSize()
             .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
-        Text("Настройки", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
-        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Настройки", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextPrimary, modifier = Modifier.weight(1f))
+            GuardianHelp("Настройки", when (section) {
+                    0 -> "Вставьте ссылку от провайдера или выберите «Из текста» для списка серверов. После импорта включите VPN на главной."
+                    1 -> "Здесь можно изменить оформление и настроить сеть. Для обычного подключения достаточно стандартных настроек."
+                    else -> "Начните с фильтра «Ошибки и сбои». Сопоставьте время события с моментом, когда пропало соединение."
+                }, settings.festiveHat)
+        }
 
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(selected = section == 0, onClick = { section = 0 }, label = { Text("Подписки") })

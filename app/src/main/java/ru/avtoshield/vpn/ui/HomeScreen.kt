@@ -71,7 +71,9 @@ import ru.avtoshield.vpn.ui.theme.TextSecondary
 fun HomeScreen(
     vm: MainViewModel,
     onToggleVpn: () -> Unit,
-    onOpenSubscriptions: () -> Unit
+    onOpenSubscriptions: () -> Unit,
+    onOpenApps: (RouteKind) -> Unit,
+    onOpenServers: () -> Unit
 ) {
     val running by vm.vpnRunning.collectAsState()
     val mode by vm.networkMode.collectAsState()
@@ -223,9 +225,9 @@ fun HomeScreen(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            StatCard(Modifier.weight(1f), "Напрямую", "$directCount", Emerald)
-            StatCard(Modifier.weight(1f), "TLS", "$dpiCount", Amber)
-            StatCard(Modifier.weight(1f), "Через VPN", "$vpnCount", Indigo)
+            StatCard(Modifier.weight(1f), "Напрямую", "$directCount", Emerald) { onOpenApps(RouteKind.DIRECT) }
+            StatCard(Modifier.weight(1f), "TLS", "$dpiCount", Amber) { onOpenApps(RouteKind.DPI_BYPASS) }
+            StatCard(Modifier.weight(1f), "Через VPN", "$vpnCount", Indigo) { onOpenApps(RouteKind.VPN) }
         }
 
         Spacer(Modifier.height(14.dp))
@@ -233,6 +235,7 @@ fun HomeScreen(
         Text("Диагностика", Modifier.fillMaxWidth(), color = TextPrimary, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(10.dp))
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(SurfaceDark)) {
+            ToolRow("Открыть серверы", Icons.Rounded.Shield, Indigo, true, onOpenServers)
             ToolRow(if (scanning) "Идёт проверка…" else "Проверить приложения",
                 Icons.Rounded.NetworkCheck, Emerald, running && !scanning) { vm.scanAllApps() }
             ToolRow("Определить режим сети", Icons.Rounded.Refresh, Indigo, running) { vm.checkWhitelistNow() }
@@ -269,14 +272,18 @@ fun HomeScreen(
 }
 
 @Composable
-private fun StatCard(modifier: Modifier, title: String, value: String, accent: Color) {
+private fun StatCard(modifier: Modifier, title: String, value: String, accent: Color, onClick: () -> Unit) {
     Card(
+        onClick = onClick,
         modifier = modifier,
         colors = CardDefaults.cardColors(containerColor = SurfaceDark),
         border = BorderStroke(1.dp, BorderDark)
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
-            Text(value, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = accent)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(value, Modifier.weight(1f), fontSize = 22.sp, fontWeight = FontWeight.Bold, color = accent)
+                Icon(Icons.Rounded.ChevronRight, null, tint = accent, modifier = Modifier.size(16.dp))
+            }
             Text(title, fontSize = 12.sp, color = TextSecondary)
         }
     }

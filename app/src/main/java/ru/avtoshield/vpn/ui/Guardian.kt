@@ -173,7 +173,7 @@ fun Guardian(state: VpnState, hat: Boolean, restricted: Boolean, toggle: () -> U
     }
 }
 
-private fun DrawScope.winterHat(bounce: Float, time: Float) {
+internal fun DrawScope.winterHat(bounce: Float, time: Float) {
     // The hem crosses the 75-unit ring at x = ±59, y = -46.
     // Close the crown up inside that hem so no fabric can protrude below it.
     val swing = sin(time * 1.8f) * 1.5f - 3.2f * bounce

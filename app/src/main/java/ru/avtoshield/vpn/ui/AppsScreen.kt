@@ -79,14 +79,23 @@ import ru.avtoshield.vpn.ui.theme.TextSecondary
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AppsScreen(vm: MainViewModel) {
+fun AppsScreen(vm: MainViewModel, initialRoute: RouteKind? = null) {
+    val settings by vm.settings.collectAsState()
     val appStates by vm.appStates.collectAsState()
     val rules by vm.rules.collectAsState()
     val servers by vm.servers.collectAsState()
 
     var query by remember { mutableStateOf("") }
-    var filter by remember { mutableStateOf("ALL") }
-    var hideSystem by remember { mutableStateOf(true) }
+    val startingFilter = when (initialRoute) {
+            RouteKind.VPN -> "VPN"
+            RouteKind.DPI_BYPASS -> "DPI"
+            RouteKind.DIRECT -> "DIRECT"
+            else -> "ALL"
+    }
+    var filter by androidx.compose.runtime.saveable.rememberSaveable(initialRoute) {
+        mutableStateOf(startingFilter)
+    }
+    var hideSystem by androidx.compose.runtime.saveable.rememberSaveable(initialRoute) { mutableStateOf(initialRoute == null) }
     var editingApp by remember { mutableStateOf<AppRuntimeState?>(null) }
     val context = LocalContext.current
 
@@ -118,8 +127,10 @@ fun AppsScreen(vm: MainViewModel) {
             .fillMaxSize()
             .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
-        Text("Приложения (${filtered.size})", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
-        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Приложения (${filtered.size})", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextPrimary, modifier = Modifier.weight(1f))
+            GuardianHelp("Приложения", "Нажмите на приложение, чтобы выбрать маршрут. Включите «Без системных», чтобы скрыть службы Android. Фильтр «Все» снимает ограничение по маршруту.", settings.festiveHat)
+        }
 
         OutlinedTextField(
             value = query,
@@ -138,12 +149,12 @@ fun AppsScreen(vm: MainViewModel) {
         ) {
             listOf(
                 "ALL" to "Все",
-                "VPN" to "VPN",
-                "DPI" to "DPI",
+                "VPN" to "Через VPN",
+                "DPI" to "TLS",
                 "DIRECT" to "Напрямую",
                 "RULES" to "С правилом",
                 "BAD" to "Проблемы"
-            ).forEach { (id, label) ->
+            ).sortedByDescending { it.first == startingFilter }.forEach { (id, label) ->
                 FilterChip(selected = filter == id, onClick = { filter = id }, label = { Text(label) })
             }
             FilterChip(
@@ -260,7 +271,7 @@ private fun AppRowCard(
 ) {
     val (badgeText, badgeColor, badgeBg) = when (app.currentRoute) {
         RouteKind.DIRECT -> Triple("Напрямую", Emerald, EmeraldSoft)
-        RouteKind.DPI_BYPASS -> Triple("DPI ${app.currentDpiStrategy ?: ""}".trim(), Amber, AmberSoft)
+        RouteKind.DPI_BYPASS -> Triple("TLS ${app.currentDpiStrategy ?: ""}".trim(), Amber, AmberSoft)
         RouteKind.VPN -> Triple(serverLabel ?: "VPN", Indigo, IndigoSoft)
         RouteKind.BLOCK -> Triple("Блок", Rose, RoseSoft)
     }

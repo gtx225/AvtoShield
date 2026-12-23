@@ -6,6 +6,9 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.mutableStateOf
+import ru.avtoshield.vpn.model.RouteKind
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -60,6 +63,11 @@ class MainActivity : ComponentActivity() {
                 ru.avtoshield.vpn.ui.OfferDialog(vm)
                 var tab by rememberSaveable { mutableIntStateOf(0) }
 
+                var shortcut by rememberSaveable { mutableStateOf<RouteKind?>(null) }
+                BackHandler(enabled = tab != 0) {
+                    shortcut = null
+                    tab = 0
+                }
                 val vpnPermissionLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.StartActivityForResult()
                 ) { result ->
@@ -117,7 +125,10 @@ class MainActivity : ComponentActivity() {
                 Scaffold(
                     containerColor = BgDark,
                     bottomBar = {
-                        ru.avtoshield.vpn.ui.NavigationDock(tabs, tab) { tab = it }
+                        ru.avtoshield.vpn.ui.NavigationDock(tabs, tab) {
+                            if (it != tab) shortcut = null
+                            tab = it
+                        }
                     }
                 ) { innerPadding ->
                     Box(
@@ -129,9 +140,11 @@ class MainActivity : ComponentActivity() {
                             0 -> HomeScreen(
                                 vm = vm,
                                 onToggleVpn = requestToggleVpn,
-                                onOpenSubscriptions = { tab = 3 }
+                                onOpenSubscriptions = { tab = 3 },
+                                onOpenApps = { shortcut = it; tab = 1 },
+                                onOpenServers = { tab = 2 }
                             )
-                            1 -> AppsScreen(vm = vm)
+                            1 -> AppsScreen(vm = vm, initialRoute = shortcut)
                             2 -> ServersScreen(vm = vm)
                             3 -> SettingsLogScreen(vm = vm)
                         }

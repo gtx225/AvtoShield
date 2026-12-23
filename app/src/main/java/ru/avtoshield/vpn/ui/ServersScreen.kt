@@ -51,6 +51,7 @@ import ru.avtoshield.vpn.ui.theme.TextSecondary
 @Composable
 fun ServersScreen(vm: MainViewModel) {
     var query by remember { mutableStateOf("") }
+    val settings by vm.settings.collectAsState()
     val subs by vm.subscriptions.collectAsState()
     val refreshing by vm.searching.collectAsState()
     val online by vm.vpnRunning.collectAsState()
@@ -66,8 +67,10 @@ fun ServersScreen(vm: MainViewModel) {
             .fillMaxSize()
             .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
-        Text("Серверы и DPI", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
-        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Серверы и DPI", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextPrimary, modifier = Modifier.weight(1f))
+            GuardianHelp("Серверы и DPI", if (subTab == 0) "Выберите фильтр или введите название сервера. При включённом VPN нажмите «Проверить» рядом с сервером, чтобы измерить задержку." else "Здесь показаны способы подключения к отдельным сайтам. Если сайт открывается, оставьте его настройки как есть.", settings.festiveHat)
+        }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(
