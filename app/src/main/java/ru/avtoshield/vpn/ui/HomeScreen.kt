@@ -44,6 +44,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -128,6 +129,7 @@ fun HomeScreen(
                 )
             }
         }
+        ru.avtoshield.vpn.ui.stories.NewsCard((LocalContext.current.applicationContext as ru.avtoshield.vpn.AvtoShieldApp).news)
         Guardian(visual, settings.festiveHat, restricted, onToggleVpn)
         val hasServers = servers.any { it.supported }
         val title = visual.title(hasServers, verified)

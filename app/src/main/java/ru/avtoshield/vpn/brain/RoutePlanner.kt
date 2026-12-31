@@ -171,7 +171,9 @@ class RoutePlanner(
                 dropQuic = true
             )
         }
+        // Nothing here is hidden from the site: these applications start directly. Rules of the user are handled above.
         return pickVpnOrDirect(pkg, servers, whitelist = false, nowMs = nowMs)
+            .copy(mayGoDirect = true)
     }
 
     private data class Pick(val servers: List<ServerEntry>, val version: Long, val atMs: Long, val key: String?)

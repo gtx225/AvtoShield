@@ -15,6 +15,8 @@ class AvtoShieldApp : Application() {
     lateinit var goCore: GoCoreNative
         private set
 
+    val news by lazy { ru.avtoshield.vpn.engine.News(this) }
+
     val sharing by lazy { ru.avtoshield.vpn.vpn.Sharing(this, goCore) }
 
     lateinit var brain: BrainController
@@ -22,6 +24,7 @@ class AvtoShieldApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        ru.avtoshield.vpn.vpn.Guard.catchCrashes(this)
         goCore = GoCoreNative()
         val store = JsonStore(this)
         val deviceId = Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID)

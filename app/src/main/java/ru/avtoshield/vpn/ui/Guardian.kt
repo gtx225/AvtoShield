@@ -12,6 +12,8 @@ import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
@@ -20,6 +22,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import ru.avtoshield.vpn.ui.stories.HomeFace
 import ru.avtoshield.vpn.ui.theme.*
 import ru.avtoshield.vpn.vpn.VpnState
 import kotlin.math.*
@@ -96,13 +99,23 @@ fun Guardian(state: VpnState, hat: Boolean, restricted: Boolean, toggle: () -> U
             }
         }
     }
+    DisposableEffect(hat) {
+        HomeFace.tint = tint
+        HomeFace.open = open
+        onDispose { HomeFace.place = null }
+    }
     val flakes = remember {
         val random = Random(31)
         List(25) { floatArrayOf(random.nextFloat()*212-106, random.nextFloat()*225,
             7f+random.nextFloat()*12, 0.8f+random.nextFloat()*1.45f) }
     }
     val action = if (state.active) "Отключить VPN" else "Включить VPN"
-    Canvas(Modifier.size(228.dp).semantics {
+    // The face leaves its place to tell the news, see stories/Stories.kt.
+    Canvas(Modifier.size(228.dp).onGloballyPositioned {
+        val s = it.size.width / 228f
+        val corner = it.positionInRoot()
+        HomeFace.place = Triple(corner.x + it.size.width / 2f, corner.y + it.size.height / 2f + (if (hat) 18 else 3) * s, 75 * s)
+    }.graphicsLayer { alpha = if (HomeFace.away && !HomeFace.fromCard) 0f else 1f }.semantics {
         contentDescription = action
         stateDescription = if (restricted) "${state.title}, белые списки" else state.title
     }.clickable(

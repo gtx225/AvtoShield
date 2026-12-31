@@ -23,11 +23,13 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.core.content.ContextCompat
 import ru.avtoshield.vpn.vpn.AvtoShieldVpnService
 import ru.avtoshield.vpn.ui.AppsScreen
@@ -37,6 +39,7 @@ import ru.avtoshield.vpn.ui.ServersScreen
 import ru.avtoshield.vpn.ui.SettingsLogScreen
 import ru.avtoshield.vpn.ui.theme.AvtoShieldTheme
 import ru.avtoshield.vpn.ui.theme.BgDark
+import ru.avtoshield.vpn.vpn.BackgroundWork
 
 class MainActivity : ComponentActivity() {
 
@@ -52,6 +55,12 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         takeShared(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // It was on and has ended by itself: nobody has to press the button again.
+        ru.avtoshield.vpn.vpn.Guard.revive(this)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -102,6 +111,17 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                val backgroundLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { }
+                val running by vm.vpnRunning.collectAsState()
+                // Asked when the VPN works for the first time: then it is clear what for.
+                LaunchedEffect(running) {
+                    if (!running) return@LaunchedEffect
+                    kotlinx.coroutines.delay(2_500)
+                    if (BackgroundWork.shouldAsk(this@MainActivity)) {
+                        runCatching { backgroundLauncher.launch(BackgroundWork.request(this@MainActivity)) }
+                    }
+                }
+
                 val requestToggleVpn: () -> Unit = {
                     if (vm.vpnRunning.value) {
                         vm.stopVpn()
@@ -123,6 +143,8 @@ class MainActivity : ComponentActivity() {
                 )
 
                 Scaffold(
+                    // While the news are told, a screen reader reads only them.
+                    modifier = if (ru.avtoshield.vpn.ui.stories.HomeFace.away) Modifier.clearAndSetSemantics { } else Modifier,
                     containerColor = BgDark,
                     bottomBar = {
                         ru.avtoshield.vpn.ui.NavigationDock(tabs, tab) {
@@ -150,6 +172,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+                ru.avtoshield.vpn.ui.stories.NewsStories(vm, (application as AvtoShieldApp).news)
             }
         }
     }
@@ -158,5 +181,6 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         (application as AvtoShieldApp).brain.retryEmptySubscriptions()
         vm.refreshInstalledApps()
+        (application as AvtoShieldApp).news.opened()
     }
 }
