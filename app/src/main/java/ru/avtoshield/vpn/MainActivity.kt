@@ -29,6 +29,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.core.content.ContextCompat
 import ru.avtoshield.vpn.vpn.AvtoShieldVpnService
 import ru.avtoshield.vpn.ui.AppsScreen
@@ -142,6 +143,8 @@ class MainActivity : ComponentActivity() {
                 )
 
                 Scaffold(
+                    // While the news are told, a screen reader reads only them.
+                    modifier = if (ru.avtoshield.vpn.ui.stories.HomeFace.away) Modifier.clearAndSetSemantics { } else Modifier,
                     containerColor = BgDark,
                     bottomBar = {
                         ru.avtoshield.vpn.ui.NavigationDock(tabs, tab) {
@@ -169,6 +172,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+                ru.avtoshield.vpn.ui.stories.NewsStories(vm, (application as AvtoShieldApp).news)
             }
         }
     }
@@ -177,5 +181,6 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         (application as AvtoShieldApp).brain.retryEmptySubscriptions()
         vm.refreshInstalledApps()
+        (application as AvtoShieldApp).news.opened()
     }
 }
