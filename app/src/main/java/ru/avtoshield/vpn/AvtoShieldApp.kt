@@ -22,6 +22,7 @@ class AvtoShieldApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        ru.avtoshield.vpn.vpn.Guard.catchCrashes(this)
         goCore = GoCoreNative()
         val store = JsonStore(this)
         val deviceId = Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID)

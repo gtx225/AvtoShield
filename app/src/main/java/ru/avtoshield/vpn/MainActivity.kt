@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -37,6 +38,7 @@ import ru.avtoshield.vpn.ui.ServersScreen
 import ru.avtoshield.vpn.ui.SettingsLogScreen
 import ru.avtoshield.vpn.ui.theme.AvtoShieldTheme
 import ru.avtoshield.vpn.ui.theme.BgDark
+import ru.avtoshield.vpn.vpn.BackgroundWork
 
 class MainActivity : ComponentActivity() {
 
@@ -52,6 +54,12 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         takeShared(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // It was on and has ended by itself: nobody has to press the button again.
+        ru.avtoshield.vpn.vpn.Guard.revive(this)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -99,6 +107,17 @@ class MainActivity : ComponentActivity() {
                         ) {
                             notifPermissionLauncher.launch(oemAppsPermission)
                         }
+                    }
+                }
+
+                val backgroundLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { }
+                val running by vm.vpnRunning.collectAsState()
+                // Asked when the VPN works for the first time: then it is clear what for.
+                LaunchedEffect(running) {
+                    if (!running) return@LaunchedEffect
+                    kotlinx.coroutines.delay(2_500)
+                    if (BackgroundWork.shouldAsk(this@MainActivity)) {
+                        runCatching { backgroundLauncher.launch(BackgroundWork.request(this@MainActivity)) }
                     }
                 }
 
